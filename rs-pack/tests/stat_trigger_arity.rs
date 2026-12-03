@@ -32,12 +32,9 @@
 //!    skills -- and 647 is now consistent with them. The orb counter moved into
 //!    `~givexp`, which counts the XP at grant time.
 //!
-//! **All revisions, one run.** The two triggers mean the same thing in every
-//! revision the server supports, and the engine that fires them is shared, so
-//! this walks every directory named in [`rs_ver::REVS`] rather than only the
-//! `REV` the test binary was built for, holding each to its revision's
-//! arguments ([`engine_params`]). `REV=225 cargo test` and `REV=647 cargo test`
-//! therefore check the same seven content trees.
+//! **Selected revision.** The sibling content checkout owns the scripts for the
+//! `REV` this test was built for. Each matching handler must declare that
+//! revision's arguments ([`engine_params`]).
 //!
 //! **Not covered.** Whether a handler is *semantically* right for the trigger it
 //! hangs off (point 2 above), and triggers other than these two. Other
@@ -49,8 +46,7 @@
 //! cargo test -p rs-pack --test stat_trigger_arity
 //! ```
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{fs, path::Path};
 
 /// The triggers this test checks.
 const STAT_TRIGGERS: [&str; 2] = ["advancestat", "changestat"];
@@ -63,22 +59,8 @@ fn engine_params(trigger: &str, rev: &str) -> Option<&'static str> {
     (trigger == "advancestat" && since_530).then_some("int")
 }
 
-/// Below this, the walk found too little to be believed and the test is failing
-/// vacuously rather than passing. Six revisions carry 20 `[advancestat,<skill>]`
-/// level-up handlers each; 647 carries one `[changestat,hitpoints]`.
-const MIN_HEADERS: usize = 100;
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("rs-pack sits directly under the repo root")
-        .to_path_buf()
-}
-
-/// Every `.rs2` under `dir`, recursively.
-fn script_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    out.extend(runec::sources::script_files(dir, "rs2").unwrap());
-}
+/// A production checkout carries the level-up handlers.
+const MIN_HEADERS: usize = 20;
 
 /// The trigger word of a header line, if the line opens one.
 ///
@@ -111,55 +93,42 @@ fn declared_params(line: &str) -> Option<String> {
 
 #[test]
 fn stat_triggers_declare_the_engines_parameters() {
-    let root = repo_root();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join(rs_pack::CONTENT_DIR);
+    if !root.is_dir() {
+        return;
+    }
+    let rev = env!("REV");
     let mut offenders = Vec::new();
-    let mut checked = 0usize;
-    let mut revisions_walked = 0usize;
-
-    for rev in rs_ver::REVS {
-        let scripts = root.join("content").join(rev).join("scripts");
-        assert!(
-            scripts.is_dir(),
-            "revision {rev} is listed in rs_ver::REVS but {} does not exist",
-            scripts.display()
-        );
-        revisions_walked += 1;
-
-        let mut files = Vec::new();
-        script_files(&scripts, &mut files);
-        for file in files {
-            let text = fs::read_to_string(&file)
-                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
-            for (n, line) in text.lines().enumerate() {
-                let Some(trigger) = header_trigger(line) else {
-                    continue;
-                };
-                if !STAT_TRIGGERS.contains(&trigger) {
-                    continue;
-                }
-                checked += 1;
-                if declared_params(line).as_deref() != engine_params(trigger, rev) {
-                    let shown = file.strip_prefix(&root).unwrap_or(&file);
-                    offenders.push(format!(
-                        "{}:{}: {}",
-                        shown.display(),
-                        n + 1,
-                        line.trim_end()
-                    ));
-                }
+    let mut checked = 0;
+    for file in runec::sources::script_files(&root.join("scripts"), "rs2").unwrap() {
+        let text =
+            fs::read_to_string(&file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        for (n, line) in text.lines().enumerate() {
+            let Some(trigger) = header_trigger(line) else {
+                continue;
+            };
+            if !STAT_TRIGGERS.contains(&trigger) {
+                continue;
+            }
+            checked += 1;
+            if declared_params(line).as_deref() != engine_params(trigger, rev) {
+                let shown = file.strip_prefix(&root).unwrap_or(&file);
+                offenders.push(format!(
+                    "{}:{}: {}",
+                    shown.display(),
+                    n + 1,
+                    line.trim_end()
+                ));
             }
         }
     }
 
-    assert_eq!(
-        revisions_walked,
-        rs_ver::REVS.len(),
-        "every revision in rs_ver::REVS must be walked"
-    );
     assert!(
         checked >= MIN_HEADERS,
-        "found only {checked} `{STAT_TRIGGERS:?}` headers across {revisions_walked} \
-         revisions; expected at least {MIN_HEADERS}. The walk is broken, not the content."
+        "REV={rev}: found only {checked} {STAT_TRIGGERS:?} handlers; expected at least {MIN_HEADERS}"
     );
     assert!(
         offenders.is_empty(),

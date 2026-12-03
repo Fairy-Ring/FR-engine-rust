@@ -79,7 +79,7 @@ pub fn pack_flos(
                 }),
 
                 // 7
-                #[cfg(since_530)]
+                #[cfg(any(rev = "377", since_530))]
                 "mapcolour" => parse_hex(value, |v| {
                     server.p1(7);
                     server.p3(v);

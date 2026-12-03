@@ -1,13 +1,15 @@
 #[cfg(since_530)]
 use crate::pack::config::param::type_name_to_char;
 use crate::pack::pack_registry::{PackFile, PackId, PackRegistry};
-#[cfg(since_530)]
+#[cfg(any(since_530, rev = "377"))]
 use crate::pack::packed_data::PackedData;
 use crate::pack::util::colour::RecolType;
 #[cfg(before_530)]
 use crate::types::ScriptVarType;
 #[cfg(since_530)]
-use anyhow::{Context, Result, bail};
+use anyhow::bail;
+#[cfg(any(since_530, rev = "377"))]
+use anyhow::{Context, Result};
 use rs_io::crc;
 use rs_ver::TypeId;
 #[cfg(since_530)]
@@ -460,6 +462,51 @@ pub fn parse_cursor(registry: &PackRegistry, value: &str, callback: impl FnOnce(
     }
     #[cfg(since_647)]
     parse_ref(&registry.cursor, "cursor", value, callback);
+}
+
+/// 377 stores the varbit first, then the varp, then highest index + 1 targets.
+#[cfg(rev = "377")]
+pub(super) fn pack_377_multi(
+    packed: &mut PackedData,
+    (opcode, var): (u8, &str),
+    targets: &[(usize, &str)],
+    target_pack: &PackFile,
+    registry: &PackRegistry,
+    name: &str,
+) -> Result<()> {
+    let (bit, varp) = if let Some(id) = registry.varp.get_by_debugname(var) {
+        (u16::MAX, id)
+    } else {
+        (
+            registry
+                .varpbit
+                .get_by_debugname(var)
+                .with_context(|| format!("{name}: unknown multivar '{var}'"))?,
+            u16::MAX,
+        )
+    };
+    let last = targets
+        .iter()
+        .map(|(index, _)| *index)
+        .max()
+        .with_context(|| format!("{name}: multivar without any targets"))?;
+    let last = u8::try_from(last).with_context(|| format!("{name}: morph index exceeds 255"))?;
+    let mut ids = [u16::MAX; 256];
+    for &(index, target) in targets {
+        if target != "null" {
+            ids[index] = target_pack
+                .get_by_debugname(target)
+                .with_context(|| format!("{name}: unknown morph target '{target}'"))?;
+        }
+    }
+    packed.p1(opcode);
+    packed.p2(bit);
+    packed.p2(varp);
+    packed.p1(last);
+    for &id in &ids[..=usize::from(last)] {
+        packed.p2(id);
+    }
+    Ok(())
 }
 
 /// A record's `multivar` and target lines as one opcode: `codes.0`, or

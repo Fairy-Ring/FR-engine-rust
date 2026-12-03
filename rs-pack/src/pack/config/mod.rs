@@ -407,12 +407,12 @@ pub(super) fn config_entry<'a>(
     id: PackId,
 ) -> Option<(&'a str, &'a ConfigProperties)> {
     let name = pack.get_by_id(id);
-    if cfg!(before_530) && name.is_none() {
+    if cfg!(all(before_530, not(rev = "377"))) && name.is_none() {
         panic!("Unknown {kind} id: {id}");
     }
     let name = name?;
     let props = configs.get(name);
-    if cfg!(before_530) && props.is_none() {
+    if cfg!(all(before_530, not(rev = "377"))) && props.is_none() {
         panic!("Unknown {kind} config: {name}");
     }
     Some((name, props?))

@@ -554,8 +554,10 @@ fn sequence_frames_preserve_interleaved_and_split_layouts() {
 #[cfg(since_289)]
 #[test]
 fn transforms_preserve_missing_ids_and_default_targets() {
-    #[cfg(before_530)]
+    #[cfg(all(before_530, not(rev = "377")))]
     let data = [77, 0, 5, 1, 255, 254, 255, 255, 14, 3, 0];
+    #[cfg(rev = "377")]
+    let data = [77, 0, 5, 255, 255, 1, 255, 254, 255, 255, 14, 3, 0];
     #[cfg(all(since_530, before_742))]
     let data = [92, 0, 5, 255, 255, 0, 99, 1, 255, 254, 255, 255, 14, 3, 0];
     #[cfg(since_742)]
@@ -573,6 +575,19 @@ fn transforms_preserve_missing_ids_and_default_targets() {
         loc.multiloc.unwrap().as_ref(),
         [TypeId::new(65534), TypeId::NULL, TypeId::NULL]
     );
+    #[cfg(rev = "377")]
+    {
+        let npc: NpcTypeRaw = decode(&[106, 255, 255, 0, 5, 1, 255, 254, 255, 255, 12, 3, 0]);
+        assert_eq!(
+            (npc.transform_varpbit, npc.transform_varp),
+            (None, Some(TypeId::new(5)))
+        );
+        assert_eq!(
+            npc.multinpc.unwrap().as_ref(),
+            [TypeId::new(65534), TypeId::NULL, TypeId::NULL]
+        );
+        assert_eq!(npc.size, 3);
+    }
     #[cfg(since_530)]
     {
         assert_eq!(

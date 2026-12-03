@@ -82,6 +82,8 @@ pub fn pack_locs(
 
         #[cfg(before_530)]
         let mut src_models: Vec<&str> = Vec::new();
+        #[cfg(rev = "377")]
+        let mut ld_models = Vec::new();
         #[cfg(before_530)]
         let mut recol_s: Vec<(usize, u16)> = Vec::new();
         #[cfg(before_530)]
@@ -111,6 +113,11 @@ pub fn pack_locs(
                     // 1
                     #[cfg(before_530)]
                     _ if key.starts_with("model") => src_models.push(value),
+
+                    #[cfg(rev = "377")]
+                    "ldmodel" | "ldmodel2" | "ldmodel3" | "ldmodel4" | "ldmodel5" => {
+                        ld_models.push(value.as_str())
+                    }
 
                     // 2
                     "name" => {
@@ -701,7 +708,7 @@ pub fn pack_locs(
             }
 
             // handle 77 (multivar / multiloc morph)
-            #[cfg(since_289)]
+            #[cfg(all(since_289, not(rev = "377")))]
             if let Some(varpbit_name) = multivar {
                 let varpbit_id = registry
                     .varpbit
@@ -726,53 +733,62 @@ pub fn pack_locs(
             }
 
             // handle 1
+            #[cfg(not(rev = "377"))]
             let try_model = |name: &str| registry.model.get_by_debugname(name);
-
+            #[cfg(not(rev = "377"))]
             let mut models: Vec<LocModelShape> = Vec::new();
-            for src in &src_models {
-                let direct_reference = try_model(src).is_some()
-                    && (LocShape::WallStraight as u8..=LocShape::GroundDecor as u8)
-                        .filter(|&s| s != LocShape::CentrepieceStraight as u8)
-                        .all(|s| {
-                            try_model(&format!("{src}{}", LocShape::try_from(s).unwrap().suffix()))
+            #[cfg(rev = "377")]
+            let models = collect_377_models(&src_models, registry, debugname)?;
+            #[cfg(not(rev = "377"))]
+            {
+                for src in &src_models {
+                    let direct_reference = try_model(src).is_some()
+                        && (LocShape::WallStraight as u8..=LocShape::GroundDecor as u8)
+                            .filter(|&s| s != LocShape::CentrepieceStraight as u8)
+                            .all(|s| {
+                                try_model(&format!(
+                                    "{src}{}",
+                                    LocShape::try_from(s).unwrap().suffix()
+                                ))
                                 .is_none()
+                            });
+
+                    if direct_reference && let Some(id) = try_model(src) {
+                        models.push(LocModelShape {
+                            model: id,
+                            shape: LocShape::CentrepieceStraight as u8,
                         });
-
-                if direct_reference && let Some(id) = try_model(src) {
-                    models.push(LocModelShape {
-                        model: id,
-                        shape: LocShape::CentrepieceStraight as u8,
-                    });
-                    continue;
-                }
-
-                if let Some(id) =
-                    try_model(&format!("{src}{}", LocShape::CentrepieceStraight.suffix()))
-                        .or_else(|| try_model(src))
-                {
-                    models.push(LocModelShape {
-                        model: id,
-                        shape: LocShape::CentrepieceStraight as u8,
-                    });
-                }
-
-                // now check the rest of the shapes
-                for shape in LocShape::WallStraight as u8..=LocShape::GroundDecor as u8 {
-                    if shape == LocShape::CentrepieceStraight as u8 {
                         continue;
                     }
-                    let loc_shape = LocShape::try_from(shape)?;
-                    if let Some(id) = try_model(&format!("{src}{}", loc_shape.suffix())) {
-                        models.push(LocModelShape { model: id, shape });
+
+                    if let Some(id) =
+                        try_model(&format!("{src}{}", LocShape::CentrepieceStraight.suffix()))
+                            .or_else(|| try_model(src))
+                    {
+                        models.push(LocModelShape {
+                            model: id,
+                            shape: LocShape::CentrepieceStraight as u8,
+                        });
+                    }
+
+                    // now check the rest of the shapes
+                    for shape in LocShape::WallStraight as u8..=LocShape::GroundDecor as u8 {
+                        if shape == LocShape::CentrepieceStraight as u8 {
+                            continue;
+                        }
+                        let loc_shape = LocShape::try_from(shape)?;
+                        if let Some(id) = try_model(&format!("{src}{}", loc_shape.suffix())) {
+                            models.push(LocModelShape { model: id, shape });
+                        }
                     }
                 }
-            }
 
-            if !src_models.is_empty() && models.is_empty() {
-                panic!("{debugname}: Failed to find suitable loc models");
-            }
+                if !src_models.is_empty() && models.is_empty() {
+                    panic!("{debugname}: Failed to find suitable loc models");
+                }
 
-            models.sort_by_key(|m| (m.shape != LocShape::CentrepieceStraight as u8, m.shape));
+                models.sort_by_key(|m| (m.shape != LocShape::CentrepieceStraight as u8, m.shape));
+            }
 
             #[cfg(before_254)]
             if !models.is_empty() {
@@ -784,7 +800,7 @@ pub fn pack_locs(
                 }
             }
 
-            #[cfg(since_254)]
+            #[cfg(all(since_254, not(rev = "377")))]
             if !models.is_empty() {
                 let mut centrepiece_only = true;
                 for model in &models {
@@ -811,8 +827,35 @@ pub fn pack_locs(
                 }
             }
 
+            #[cfg(rev = "377")]
+            {
+                let ld_models = collect_377_models(&ld_models, registry, debugname)?;
+                if !models.is_empty() {
+                    let shaped = models
+                        .iter()
+                        .any(|m| m.shape != LocShape::CentrepieceStraight as u8);
+                    for group in [&models, &ld_models] {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        client.p1(if shaped { 1 } else { 5 });
+                        client.p1(u8::try_from(group.len())?);
+                        for m in group {
+                            client.p2(m.model);
+                            if shaped {
+                                client.p1(m.shape);
+                            }
+                        }
+                    }
+                }
+            }
+
             // edge case: no name= but has centrepiece_straight shape or active=yes
-            if name.is_none() && active != 0 {
+            #[cfg(rev = "377")]
+            let infer_name = multivar.is_none();
+            #[cfg(not(rev = "377"))]
+            let infer_name = true;
+            if name.is_none() && active != 0 && infer_name {
                 let mut should_transmit = active == 1;
                 if active == -1 {
                     for m in &models {
@@ -837,6 +880,18 @@ pub fn pack_locs(
             if let Some(desc) = desc {
                 client.p1(3);
                 client.pjstr(desc);
+            }
+
+            #[cfg(rev = "377")]
+            if let Some(var) = multivar {
+                pack_377_multi(
+                    &mut client,
+                    (77, var),
+                    &multiloc,
+                    &registry.loc,
+                    registry,
+                    debugname,
+                )?;
             }
 
             server.dat.extend_from_slice(&client.dat[start..]);
@@ -864,6 +919,43 @@ pub fn pack_locs(
         server,
         client: Some(client),
     })
+}
+
+#[cfg(rev = "377")]
+fn collect_377_models(
+    src: &[&str],
+    registry: &PackRegistry,
+    name: &str,
+) -> Result<Vec<LocModelShape>> {
+    let centre = LocShape::CentrepieceStraight as u8;
+    let mut models = Vec::new();
+    for base in src {
+        if let Some(model) = registry
+            .model
+            .get_by_debugname(base)
+            .or_else(|| registry.model.get_by_debugname(&format!("{base}_8")))
+        {
+            models.push(LocModelShape {
+                model,
+                shape: centre,
+            });
+        }
+        for shape in LocShape::WallStraight as u8..=LocShape::GroundDecor as u8 {
+            if shape != centre
+                && let Some(model) = registry
+                    .model
+                    .get_by_debugname(&format!("{base}{}", LocShape::try_from(shape)?.suffix()))
+            {
+                models.push(LocModelShape { model, shape });
+            }
+        }
+    }
+    anyhow::ensure!(
+        src.is_empty() || !models.is_empty(),
+        "{name}: failed to find suitable loc models"
+    );
+    models.sort_by_key(|m| (m.shape != centre, m.shape));
+    Ok(models)
 }
 
 fn batch_code(prop: &(String, String)) -> u8 {

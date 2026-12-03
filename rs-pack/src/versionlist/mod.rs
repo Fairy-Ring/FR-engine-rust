@@ -1,7 +1,9 @@
 use crate::archive;
+use anyhow::{Context, bail};
 use rs_io::jag::JagFile;
 use rs_io::js5::Js5LocalCache;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::{fs, io};
 
@@ -136,6 +138,49 @@ impl VersionListMeta {
                 .map(|p| parse_map_index(&p.data))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Build the table shape from current source registries rather than an
+    /// extracted historical `version_list` snapshot. `ondemand` fills source
+    /// presence versions and animation frame indices while staging the bytes.
+    pub(crate) fn from_pack_sources(
+        content_dir: &Path,
+        pack_dir: &Path,
+        model_flags: &[u8],
+    ) -> anyhow::Result<Self> {
+        let models = read_source_pack(pack_dir, "model")?;
+        let anim_sets = read_source_pack(pack_dir, "animset")?;
+        let anim_frames = read_source_pack(pack_dir, "anim")?;
+        let midis = read_source_pack(pack_dir, "midi")?;
+        let map_files = read_source_pack(pack_dir, "map")?;
+
+        let model_count = pack_len(&models);
+        if model_flags.len() != model_count {
+            bail!(
+                "model flag count {} does not match model pack maximum {model_count}",
+                model_flags.len()
+            );
+        }
+
+        let maps = source_map_entries(content_dir, &map_files)?;
+        let anim_frame_count = pack_len(&anim_frames);
+        let midi_count = pack_len(&midis);
+        let map_count = pack_len(&map_files);
+
+        Ok(Self {
+            order: Vec::new(),
+            model_version: vec![0; model_count],
+            model_crc: vec![0; model_count],
+            model_flags: model_flags.to_vec(),
+            anim_version: vec![0; pack_len(&anim_sets)],
+            anim_crc: vec![0; pack_len(&anim_sets)],
+            anim_index: vec![0; anim_frame_count * 2],
+            midi_version: vec![0; midi_count],
+            midi_crc: vec![0; midi_count],
+            map_version: vec![0; map_count],
+            map_crc: vec![0; map_count],
+            maps,
+        })
     }
 
     pub fn write(&self, dir: &Path) -> io::Result<()> {
@@ -323,6 +368,100 @@ impl VersionListMeta {
             (4, &self.map_crc),
         ]
     }
+}
+
+fn read_source_pack(pack_dir: &Path, name: &str) -> anyhow::Result<Vec<(u16, String)>> {
+    let path = pack_dir.join(format!("{name}.pack"));
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("reading source pack registry {}", path.display()))?;
+    let mut entries = Vec::new();
+    for (line_number, line) in text.lines().enumerate() {
+        let Some((id, name)) = line.split_once('=') else {
+            continue;
+        };
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let id = id.parse::<u16>().with_context(|| {
+            format!(
+                "invalid file id in source pack registry {}:{}",
+                path.display(),
+                line_number + 1
+            )
+        })?;
+        if name.is_empty() {
+            bail!(
+                "empty name in source pack registry {}:{}",
+                path.display(),
+                line_number + 1
+            );
+        }
+        entries.push((id, name.to_owned()));
+    }
+    Ok(entries)
+}
+
+fn pack_len(entries: &[(u16, String)]) -> usize {
+    entries
+        .iter()
+        .map(|(id, _)| usize::from(*id))
+        .max()
+        .map_or(0, |id| id + 1)
+}
+
+fn source_map_entries(
+    content_dir: &Path,
+    map_files: &[(u16, String)],
+) -> anyhow::Result<Vec<MapEntry>> {
+    let mut ids_by_name = HashMap::with_capacity(map_files.len());
+    for (id, name) in map_files {
+        ids_by_name.insert(name.as_str(), *id);
+    }
+
+    let free2play = read_free2play_squares(content_dir)?;
+    let mut maps = Vec::new();
+    for map_x in 0..100u8 {
+        for map_z in 0..255u8 {
+            let land_name = format!("m{map_x}_{map_z}");
+            let Some(&land_file) = ids_by_name.get(land_name.as_str()) else {
+                continue;
+            };
+            let loc_name = format!("l{map_x}_{map_z}");
+            let loc_file = ids_by_name
+                .get(loc_name.as_str())
+                .copied()
+                .unwrap_or(u16::MAX);
+            let mapsquare = (u16::from(map_x) << 8) | u16::from(map_z);
+            maps.push(MapEntry {
+                mapsquare,
+                land_file,
+                loc_file,
+                free2play: free2play.contains(&mapsquare),
+            });
+        }
+    }
+    Ok(maps)
+}
+
+fn read_free2play_squares(content_dir: &Path) -> anyhow::Result<HashSet<u16>> {
+    let path = content_dir.join("maps/free2play.csv");
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("reading free-to-play map list {}", path.display()))?;
+    let mut squares = HashSet::new();
+    for line in text.lines() {
+        if line.starts_with("//") || line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split('_');
+        let _level = fields.next();
+        let (Some(map_x), Some(map_z)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let map_x = map_x.parse::<i32>().unwrap_or(0) as u8;
+        let map_z = map_z.parse::<i32>().unwrap_or(0) as u8;
+        squares.insert((u16::from(map_x) << 8) | u16::from(map_z));
+    }
+    Ok(squares)
 }
 
 fn mode(xs: &[u16]) -> u16 {

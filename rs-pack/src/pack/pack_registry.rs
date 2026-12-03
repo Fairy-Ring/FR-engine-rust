@@ -2,16 +2,23 @@ use crate::pack::incremental::{Hash, Key, Lookups, Registry, answer};
 use crate::pack::pack::FileCache;
 #[cfg(since_530)]
 use crate::pack::pack::{load_constants_from_cache, parse_config_sections_cached};
+#[cfg(not(rev = "377"))]
 use crate::pack::pack_dir::replace;
 use crate::pack::packed_data::PackedData;
 use crate::pack::util::placeholder_prefix;
 use anyhow::{Result, bail};
 use runec::symbol::identifier_form;
 use std::collections::HashMap;
+#[cfg(rev = "377")]
+use std::collections::HashSet;
+#[cfg(rev = "377")]
+use std::fmt::Write as _;
+use std::fs;
+#[cfg(not(rev = "377"))]
+use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::{fs, io};
 use tracing::debug;
 
 #[cfg(before_530)]
@@ -164,6 +171,7 @@ pub struct PackRegistry {
     pub model: PackFile,
     pub interface: PackFile,
     pub dbrow: PackFile,
+    pub dbtable: PackFile,
     pub synth: PackFile,
     pub flo: PackFile,
     pub texture: PackFile,
@@ -340,6 +348,7 @@ registry_files! {
     "model" => model,
     "interface" => interface,
     "dbrow" => dbrow,
+    "dbtable" => dbtable,
     "synth" => synth,
     "flo" => flo,
     "texture" => texture,
@@ -433,13 +442,80 @@ registry_files! {
     "wma" => wma,
 }
 
+/// FR-engine allocates these non-transmitted IDs in first-seen source order.
+/// Iterate the same sorted config paths and never persist generated IDs.
+#[cfg(rev = "377")]
+fn discover_pack(fc: &FileCache, kind: &str) -> PackFile {
+    let exts: &[_] = if kind == "category" {
+        &["loc", "npc", "obj"]
+    } else {
+        &[kind]
+    };
+    let mut seen = HashSet::new();
+    let mut pack = String::new();
+    for ext in exts {
+        for path in fc.collect(ext) {
+            for line in fc.read(path).unwrap_or_default().lines() {
+                let line = line.trim();
+                let name = if kind == "category" {
+                    line.strip_prefix("category=")
+                } else {
+                    line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                };
+                if let Some(name) = name.filter(|name| !name.is_empty())
+                    && seen.insert(name)
+                {
+                    writeln!(pack, "{}={name}", seen.len() - 1).unwrap();
+                }
+            }
+        }
+    }
+    PackFile::parse(&pack)
+}
+
+#[cfg(rev = "377")]
+pub(crate) const GENERATED_377: &[&str] = &[
+    "category", "dbrow", "dbtable", "enum", "hunt", "mesanim", "param", "struct", "varn", "vars",
+];
+
+#[cfg(since_254)]
+fn load_varpbit(pack_dir: &Path) -> Result<PackFile> {
+    #[cfg(rev = "377")]
+    if pack_dir.join("varbit.pack").is_file() {
+        return PackFile::load(&pack_dir.join("varbit.pack"));
+    }
+    PackFile::load(&pack_dir.join("varpbit.pack"))
+}
+
 impl PackRegistry {
     pub fn load(pack_dir: &Path) -> Result<Self> {
-        let load = |name: &str| -> Result<PackFile> {
-            let path = pack_dir.join(format!("{name}.pack"));
-            PackFile::load(&path)
-        };
+        Self::load_inner(pack_dir, None)
+    }
 
+    #[cfg(rev = "377")]
+    pub(crate) fn load_for_configs(pack_dir: &Path, fc: &FileCache) -> Result<Self> {
+        Self::load_inner(pack_dir, Some(fc))
+    }
+
+    #[cfg(rev = "377")]
+    pub(crate) fn generated(&self) -> impl Iterator<Item = (&'static str, &PackFile)> {
+        GENERATED_377
+            .iter()
+            .map(|&kind| (kind, self.file(kind).unwrap()))
+    }
+
+    fn load_inner(pack_dir: &Path, configs: Option<&FileCache>) -> Result<Self> {
+        #[cfg(not(rev = "377"))]
+        let _ = configs;
+        let load = |kind: &str| {
+            #[cfg(rev = "377")]
+            if let Some(configs) = configs
+                && GENERATED_377.contains(&kind)
+            {
+                return Ok(discover_pack(configs, kind));
+            }
+            PackFile::load(&pack_dir.join(format!("{kind}.pack")))
+        };
         let npc = load("npc")?;
         let obj = load("obj")?;
         let loc = load("loc")?;
@@ -461,13 +537,14 @@ impl PackRegistry {
         #[cfg(since_530)]
         let component_hashes = load_component_hashes(&pack_dir.join("interface.pack"), &interface);
         let dbrow = load("dbrow")?;
+        let dbtable = load("dbtable")?;
         let synth = load("synth")?;
         let flo = load("flo")?;
         let texture = load("texture")?;
         let anim = load("anim")?;
         let midi = load("midi")?;
         #[cfg(since_254)]
-        let varpbit = load("varpbit")?;
+        let varpbit = load_varpbit(pack_dir)?;
 
         debug!(
             "PackRegistry: npc={} obj={} loc={} hunt={} param={} cat={} seq={} varp={} varn={} model={} interface={} dbrow={} synth={} flo={} texture={} spotanim={} anim={} idk={} midi={}",
@@ -512,6 +589,7 @@ impl PackRegistry {
             model,
             interface,
             dbrow,
+            dbtable,
             synth,
             flo,
             texture,
@@ -647,11 +725,9 @@ impl PackRegistry {
 
     pub fn check_content(&self, fc: &FileCache) -> Result<()> {
         let mut errors = Vec::new();
-        let dbtable = PackFile::load(&self.pack_dir.join("dbtable.pack"))?;
         for &ext in FileCache::TEXT_EXTS {
             let pack = match ext {
                 "constant" | "if" => continue,
-                "dbtable" => &dbtable,
                 "quickchatcat" => self.file("chatcat").unwrap(),
                 "quickchatphrase" => self.file("chatphrase").unwrap(),
                 _ => self.file(ext).unwrap(),
@@ -692,7 +768,7 @@ impl PackRegistry {
                             ),
                             None => format!("section [{name}] is not registered in {ext}.pack"),
                         }
-                    } else if ext == "npc"
+                    } else if matches!(ext, "npc" | "loc")
                         && let Some((key, value)) = text.split_once('=')
                     {
                         let (key, value) = (key.trim(), value.trim());
@@ -702,21 +778,22 @@ impl PackRegistry {
                                 self.file("varpbit")
                                     .is_some_and(|pack| pack.get_by_debugname(value).is_some())
                                     || self.varp.get_by_debugname(value).is_some(),
-                                "varpbit",
+                                "varp or varbit",
                             ),
-                            "multinpc" => {
+                            "multinpc" if ext == "npc" => {
                                 let target = value.rsplit(',').next().unwrap_or(value).trim();
                                 (target, self.npc.get_by_debugname(target).is_some(), "npc")
+                            }
+                            "multiloc" if ext == "loc" => {
+                                let target = value.rsplit(',').next().unwrap_or(value).trim();
+                                (target, self.loc.get_by_debugname(target).is_some(), "loc")
                             }
                             _ => continue,
                         };
                         if value == "null" || value.parse::<i64>().is_ok() || resolves {
                             continue;
                         }
-                        format!(
-                            "reference {key}={value} does not resolve to any {label} in \
-                             {label}.pack; renamed in {label}.pack but not here?"
-                        )
+                        format!("reference {key}={value} does not resolve to any {label}")
                     } else {
                         continue;
                     };
@@ -777,6 +854,7 @@ fn load_component_hashes(path: &Path, interfaces: &PackFile) -> HashMap<String, 
 }
 
 /// Verified packing reads existing registries; unverified packing can extend them.
+#[cfg(not(rev = "377"))]
 pub fn validate_config_packs(fc: &FileCache, pack_dir: &Path, verify: bool) -> Result<()> {
     let mut errors = Vec::new();
     if !verify {
@@ -840,6 +918,7 @@ pub fn validate_config_packs(fc: &FileCache, pack_dir: &Path, verify: bool) -> R
     Ok(())
 }
 
+#[cfg(not(rev = "377"))]
 fn register_config_names(path: &Path, ext: &str, names: Vec<String>) -> Result<()> {
     let (mut text, mut changed) = match fs::read_to_string(path) {
         Ok(text) => (text, false),
@@ -888,6 +967,7 @@ fn register_config_names(path: &Path, ext: &str, names: Vec<String>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(rev = "377"))]
     use crate::pack::pack::{ConfigFiles, check_configs};
     use std::{env, process};
 
@@ -974,6 +1054,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(rev = "377"))]
     fn creating_config_pack_files_requires_verify_false() {
         let dir = env::temp_dir().join(format!("rs-majula-missing-packs-{}", process::id()));
         let scripts = dir.join("scripts");
@@ -1021,6 +1102,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(rev = "377"))]
     fn new_config_ids_require_verify_false() {
         let dir = env::temp_dir().join(format!("rs-majula-config-ids-{}", process::id()));
         let scripts = dir.join("scripts");

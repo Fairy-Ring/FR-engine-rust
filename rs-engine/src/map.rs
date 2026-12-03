@@ -454,8 +454,9 @@ impl GameMap {
         // 8 x 8 zones per mapsquare (<< 6), across Y levels (<< 2).
         let per_level = squares.len() << 6;
         info!(
-            "Loaded {} mapsquares: {}/{} zones allocated (level 0: {}, 1: {}, 2: {}, 3: {} of {} each)",
+            "Loaded {} mapsquares and {} static NPCs: {}/{} zones allocated (level 0: {}, 1: {}, 2: {}, 3: {} of {} each)",
             squares.len(),
+            spawned_npcs.len(),
             allocated.iter().sum::<usize>(),
             per_level << 2,
             allocated[0],

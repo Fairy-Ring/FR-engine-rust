@@ -82,23 +82,63 @@ fn one_section_preserves_order_repeated_properties_and_constants() {
     );
 }
 
+#[cfg(rev = "377")]
 #[test]
-fn every_revision_defines_each_config_once() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
-    for rev in rs_ver::REVS {
-        let cache = FileCache::new(&root.join(rev).join("scripts"));
-        let mut count = 0;
-        for kind in [
-            "loc", "npc", "obj", "seq", "varp", "varpbit", "flo", "flu", "idk", "spotanim",
-            "param", "dbrow", "dbtable", "enum", "struct", "hunt", "varn", "vars", "inv",
-            "mesanim",
-        ] {
-            count += parse_config_sections(cache.collect(kind), &HashMap::new())
-                .unwrap_or_else(|error| panic!("REV={rev}: {error}"))
-                .len();
-        }
-        assert!(count > 100, "REV={rev}: no config sources found");
+fn custom_377_packing_still_rejects_unresolved_morphs() {
+    use rs_pack::pack::pack::pack_configs;
+
+    let files = tree(
+        "unknown_morphs",
+        &[
+            (
+                "scripts/mill.loc",
+                "[mill]\nmultivar=missing_varp\nmultiloc=0,mill\n",
+            ),
+            (
+                "scripts/mill.npc",
+                "[mill]\nmultivar=missing_bit\nmultinpc=0,mill\n",
+            ),
+            ("pack/loc.pack", "0=mill\n"),
+            ("pack/npc.pack", "0=mill\n"),
+        ],
+    );
+    let scripts = files[0].parent().unwrap();
+    let pack = files[2].parent().unwrap();
+    let error = pack_configs(scripts, pack, false)
+        .err()
+        .unwrap()
+        .to_string();
+    for (file, name) in [("mill.loc", "missing_varp"), ("mill.npc", "missing_bit")] {
+        assert!(
+            error.contains(&format!(
+                "{file}:2: reference multivar={name} does not resolve"
+            )),
+            "{error}"
+        );
     }
+    fs::remove_dir_all(scripts.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn sibling_content_defines_each_config_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join(rs_pack::CONTENT_DIR);
+    if !root.is_dir() {
+        return;
+    }
+    let cache = FileCache::new(&root.join("scripts"));
+    let mut count = 0;
+    for kind in [
+        "loc", "npc", "obj", "seq", "varp", "varpbit", "varbit", "flo", "flu", "idk", "spotanim",
+        "param", "dbrow", "dbtable", "enum", "struct", "hunt", "varn", "vars", "inv", "mesanim",
+    ] {
+        count += parse_config_sections(cache.collect(kind), &HashMap::new())
+            .unwrap_or_else(|error| panic!("{kind}: {error}"))
+            .len();
+    }
+    assert!(count > 100, "no config sources found");
 }
 
 #[cfg(since_530)]

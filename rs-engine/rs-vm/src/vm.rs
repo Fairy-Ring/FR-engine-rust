@@ -151,7 +151,11 @@ pub fn execute<E: ScriptEngine + 'static>(
 /// The command an opcode runs, for errors in the Jagex client's form:
 /// `lc_name error: loc type 5 not valid`.
 fn command_name(opcode: u16) -> Option<&'static str> {
-    runec::opcodes::COMMANDS
+    #[cfg(rev = "377")]
+    let commands = runec::opcodes::COMMANDS_377;
+    #[cfg(not(rev = "377"))]
+    let commands = runec::opcodes::COMMANDS;
+    commands
         .iter()
         .find(|(_, op)| *op == opcode)
         .map(|(command, _)| *command)

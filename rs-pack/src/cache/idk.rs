@@ -100,7 +100,7 @@ impl CacheType for IdkTypeRaw {
             }
             60..=69 => {
                 self.heads
-                    .get_or_insert_with(|| vec![TypeId::default(); 10].into_boxed_slice())
+                    .get_or_insert_with(|| vec![TypeId::NULL; 10].into_boxed_slice())
                     [code as usize - 60] = read_big_id(buf);
             }
             250 => self.debugname = buf.gjstr(STRING_TERMINATOR).into_boxed_str(),

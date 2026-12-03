@@ -23,8 +23,16 @@ pub fn pack_varpbits(
         client.start_entry();
 
         let Some((debugname, props)) = config_entry("varpbit", pack, &configs, id) else {
-            server.skip_entry();
-            client.skip_entry();
+            #[cfg(rev = "377")]
+            {
+                server.finish_entry();
+                client.finish_entry();
+            }
+            #[cfg(not(rev = "377"))]
+            {
+                server.skip_entry();
+                client.skip_entry();
+            }
             continue;
         };
 

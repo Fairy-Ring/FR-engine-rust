@@ -6,6 +6,8 @@ pub(crate) mod js5;
 pub mod media;
 #[cfg(before_530)]
 pub mod model;
+#[cfg(rev = "377")]
+pub(crate) mod model_flags;
 pub mod names;
 #[cfg(all(since_244, before_530))]
 pub mod ondemand;

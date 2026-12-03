@@ -74,6 +74,7 @@ pub async fn serve(
             return;
         }
     };
+    debug!("HTTP server bound on {host}:{port}");
 
     loop {
         let (stream, peer) = match listener.accept().await {

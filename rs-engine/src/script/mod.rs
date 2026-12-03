@@ -13,8 +13,8 @@ use rs_vm::session::EngineHost;
 ///
 /// Collects opcode handler functions from the operation modules (core, db, debug,
 /// enum, interface, inv, lc, loc, nc, npc, number, obj, oc, player, server, string, struct, vars,
-/// region from rev 530 and controller from rev 647) and registers them in a single
-/// registry that the VM uses at runtime to dispatch script opcodes.
+/// region from rev 377 and controller from rev 647). At revision 377 the
+/// combined registry is moved to the game's wire opcode namespace.
 ///
 /// # Returns
 ///
@@ -48,6 +48,11 @@ pub fn register_ops() -> OpsRegistry<EngineHost<Engine>> {
     ops.extend(ops::region::build::<Engine>());
     #[cfg(since_647)]
     ops.extend(ops::controller::build::<Engine>());
+    // TODO(M3-377): implement if_openfull, if_setangle, if_setrotation, npc_telejump,
+    // p_gettransmogrify, stat_enabled, public_test and tutorial_skip. Until then
+    // these wire slots remain unregistered and abort through UnknownOpcode.
+    #[cfg(rev = "377")]
+    ops.remap_377();
     ops
 }
 

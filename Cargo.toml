@@ -17,6 +17,7 @@ members = [
     "rs-engine/rs-stat",
     "rs-engine/rs-test",
     "rs-pack",
+    "rs-runec",
     "rs-protocol",
     "rs-protocol/macros",
     "rs-server",
@@ -62,7 +63,7 @@ mimalloc = "0.1"
 # Engine and content
 rs-io = "0.5"
 rs-pathfinder = "0.3"
-rs-runec = "0.7"
+rs-runec = { path = "rs-runec" }
 num_enum = "0.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 

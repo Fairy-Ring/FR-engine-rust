@@ -151,6 +151,127 @@ fn stage_bulk(
     (vec![models, anims, midi, maps], midi_jingles)
 }
 
+#[cfg(rev = "377")]
+fn stage_source_files(
+    count: usize,
+    mut resolve: impl FnMut(usize) -> Option<Vec<u8>>,
+) -> (Vec<Box<[u8]>>, Vec<u16>) {
+    let mut blobs = Vec::with_capacity(count);
+    let mut versions = Vec::with_capacity(count);
+    for id in 0..count {
+        let Some(data) = resolve(id).filter(|data| !data.is_empty()) else {
+            blobs.push(Box::default());
+            versions.push(0);
+            continue;
+        };
+        let mut blob = remember(Hash::new("gz").bytes(&data).key(), || gz_compress(&data));
+        blob.extend_from_slice(&1u16.to_be_bytes());
+        blobs.push(blob.into_boxed_slice());
+        versions.push(1);
+    }
+    (blobs, versions)
+}
+
+#[cfg(rev = "377")]
+fn update_anim_index(data: &[u8], anim_set_id: usize, index: &mut [u8]) {
+    let Some(header) = data.get(..2) else {
+        return;
+    };
+    let frame_count = usize::from(u16::from_be_bytes([header[0], header[1]]));
+    let version = (anim_set_id as u16).wrapping_add(1).to_be_bytes();
+    let mut offset: usize = 2;
+    for _ in 0..frame_count {
+        let Some(frame) = data.get(offset..offset.saturating_add(2)) else {
+            break;
+        };
+        let frame_id = usize::from(u16::from_be_bytes([frame[0], frame[1]]));
+        offset += 2;
+        if let Some(slot) = index.get_mut(frame_id * 2..frame_id * 2 + 2) {
+            slot.copy_from_slice(&version);
+        }
+        if offset < data.len() {
+            offset += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+#[cfg(rev = "377")]
+fn stage_bulk_377(
+    content_dir: &Path,
+    pack_dir: &Path,
+    meta: &mut VersionListMeta,
+) -> (OndemandBlobs, Vec<bool>) {
+    let model_names = model::load_existing_pack(pack_dir, "model");
+    let ob2 = stem_paths(&content_dir.join("models"), "ob2");
+    let (models, model_version) = stage_source_files(meta.model_version.len(), |id| {
+        let name = model_names.get(&(id as u16))?;
+        let data = fs::read(ob2.get(name)?).ok()?;
+        (!data.is_empty()).then_some(data)
+    });
+    meta.model_version = model_version;
+    warn_missing_referenced_models(&model_names, &ob2);
+
+    let anim_names = model::load_existing_pack(pack_dir, "animset");
+    let anim_files = stem_paths(&content_dir.join("models"), "anim");
+    let anim_count = meta.anim_version.len();
+    let anim_index = &mut meta.anim_index;
+    let (anims, anim_version) = stage_source_files(anim_count, |id| {
+        let name = anim_names.get(&(id as u16))?;
+        let data = fs::read(anim_files.get(name)?).ok()?;
+        if data.is_empty() {
+            return None;
+        }
+        update_anim_index(&data, id, anim_index);
+        Some(data)
+    });
+    meta.anim_version = anim_version;
+
+    let midi_names = model::load_existing_pack(pack_dir, "midi");
+    let songs = stem_paths(&content_dir.join("songs"), "mid");
+    let jingles = stem_paths(&content_dir.join("jingles"), "mid");
+    let midi_count = meta.midi_version.len();
+    let mut midi_jingles = vec![false; midi_count];
+    let (midi, midi_version) = stage_source_files(midi_count, |id| {
+        let name = midi_names.get(&(id as u16))?;
+        let jingle = jingles.get(name);
+        midi_jingles[id] = jingle.is_some();
+        let data = fs::read(songs.get(name).or(jingle)?).ok()?;
+        (!data.is_empty()).then_some(data)
+    });
+    meta.midi_version = midi_version;
+
+    let maps_dir = content_dir.join("maps");
+    let mut map_sources: Vec<Option<Vec<u8>>> = std::iter::repeat_with(|| None)
+        .take(meta.map_version.len())
+        .collect();
+    for entry in &meta.maps {
+        let path = maps_dir.join(format!("m{}_{}.jm2", entry.map_x(), entry.map_z()));
+        let Ok(jm2) = fs::read(&path) else {
+            warn!(
+                "packing: map m{}_{} is in the version list but missing from content; cache will omit it",
+                entry.map_x(),
+                entry.map_z()
+            );
+            continue;
+        };
+        let (land, loc) = encode_jm2(&jm2);
+        if let Some(slot) = map_sources.get_mut(entry.land_file as usize) {
+            *slot = Some(land);
+        }
+        if let Some(slot) = map_sources.get_mut(entry.loc_file as usize) {
+            *slot = Some(loc);
+        }
+    }
+    let (map_blobs, map_version) =
+        stage_source_files(map_sources.len(), |id| map_sources[id].take());
+    meta.map_version = map_version;
+    debug!("  idx4: {} map squares", meta.maps.len());
+
+    (vec![models, anims, midi, map_blobs], midi_jingles)
+}
+
 pub fn build_ondemand_artifacts(content_dir: &Path, pack_dir: &Path) -> OndemandArtifacts {
     let meta = VersionListMeta::read(&pack_dir.join("version_list"));
     let (blobs, midi_jingles) = stage_bulk(content_dir, pack_dir, &meta);
@@ -161,6 +282,22 @@ pub fn build_ondemand_artifacts(content_dir: &Path, pack_dir: &Path) -> Ondemand
         zip: build_zip(&blobs),
         blobs,
     }
+}
+
+#[cfg(rev = "377")]
+pub fn build_ondemand_artifacts_377(
+    content_dir: &Path,
+    pack_dir: &Path,
+    model_flags: &[u8],
+) -> anyhow::Result<OndemandArtifacts> {
+    let mut meta = VersionListMeta::from_pack_sources(content_dir, pack_dir, model_flags)?;
+    let (blobs, midi_jingles) = stage_bulk_377(content_dir, pack_dir, &mut meta);
+    Ok(OndemandArtifacts {
+        version_list: build_version_list(&blobs, &meta, &midi_jingles),
+        #[cfg(before_274)]
+        zip: build_zip(&blobs),
+        blobs,
+    })
 }
 
 #[cfg(before_274)]

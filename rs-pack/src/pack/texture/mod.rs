@@ -14,20 +14,20 @@ use crate::cache::texture::{OP_NAMES, TextureDef, TextureOp};
 use crate::pack::incremental::Stage;
 #[cfg(since_530)]
 use crate::pack::js5::{PreparedGroup, insert_archive, versions_dep};
+#[cfg(before_530)]
+use crate::pack::media::encode_source_image;
 #[cfg(since_530)]
 use crate::pack::names::AssetNames;
-#[cfg(before_530)]
-use crate::pack::util::{media, palette};
 #[cfg(since_530)]
 use anyhow::Result;
 #[cfg(before_530)]
 use rs_io::jag::JagFile;
 #[cfg(since_530)]
 use rs_io::js5::index::FileInfo;
+#[cfg(since_530)]
 use std::collections::HashMap;
+#[cfg(since_530)]
 use std::fs;
-#[cfg(before_530)]
-use std::mem::take;
 use std::path::Path;
 #[cfg(before_530)]
 use tracing::debug;
@@ -35,48 +35,21 @@ use tracing::debug;
 #[cfg(before_530)]
 pub fn pack_textures_jag(registry: &PackRegistry, content_dir: &Path) -> Vec<u8> {
     let tex_dir = content_dir.join("textures");
-    if !tex_dir.exists() {
-        panic!("Could not find textures dir");
-    }
-
     let pack = &registry.texture;
-
-    let jag_entry_order: Vec<String> =
-        fs::read_to_string(tex_dir.join("meta").join("texture.order"))
-            .expect("Missing texture.order")
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(|l| l.to_string())
-            .collect();
-
-    let index_order = media::read_index_order(&tex_dir);
-    let mut index: Vec<u8> = Vec::new();
-    let mut dat_map: HashMap<String, Vec<u8>> = HashMap::new();
-
-    for id_str in &index_order {
-        let name = pack
-            .get_by_id(id_str.parse().unwrap_or(u16::MAX))
-            .unwrap_or(id_str.as_str());
-        let mut group = media::read_group(&tex_dir.join(format!("{name}.tga")));
-        palette::derive_group(name, &mut group);
-        let data = media::emit_group(&mut index, &group);
-        dat_map.insert(id_str.clone(), data);
-    }
-
-    if dat_map.is_empty() {
-        return Vec::new();
-    }
-
+    let mut index = Vec::new();
     let mut jag = JagFile::new();
-    for entry in &jag_entry_order {
-        if entry == "index" {
-            jag.write("index.dat", take(&mut index));
-        } else if let Some(dat) = dat_map.remove(entry.as_str()) {
-            jag.write(&format!("{entry}.dat"), dat);
-        }
-    }
 
-    debug!("Packed textures into textures Jag");
+    for id in 0..50u16 {
+        let name = pack
+            .get_by_id(id)
+            .unwrap_or_else(|| panic!("Missing texture pack entry {id}"));
+        let data = encode_source_image(&mut index, &tex_dir, name)
+            .unwrap_or_else(|e| panic!("Could not pack texture {id} ({name}): {e:#}"));
+        jag.write(&format!("{id}.dat"), data);
+    }
+    jag.write("index.dat", index);
+
+    debug!("Packed 50 textures into textures Jag");
     jag.build(JagArchive::Textures.compression())
 }
 

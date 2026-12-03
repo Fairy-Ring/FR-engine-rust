@@ -1059,10 +1059,14 @@ pub enum IfComponentType {
     Sprite = 5,
     Model = 6,
     InvText = 7,
+    #[cfg(rev = "377")]
+    Tooltip = 8,
     #[cfg(all(since_530, before_647))]
     Unknown8 = 8,
     #[cfg(since_530)]
     Line = 9,
+    #[cfg(rev = "377")]
+    Unused = 255,
 }
 
 impl IfComponentType {
@@ -1077,6 +1081,8 @@ impl IfComponentType {
             "graphic" => Self::Sprite,
             "model" => Self::Model,
             "invtext" => Self::InvText,
+            #[cfg(rev = "377")]
+            "8" => Self::Tooltip,
             #[cfg(all(since_530, before_647))]
             "unknown8" => Self::Unknown8,
             #[cfg(since_530)]
@@ -1096,6 +1102,10 @@ impl IfComponentType {
             Self::Sprite => "graphic",
             Self::Model => "model",
             Self::InvText => "invtext",
+            #[cfg(rev = "377")]
+            Self::Tooltip => "8",
+            #[cfg(rev = "377")]
+            Self::Unused => "",
             #[cfg(all(since_530, before_647))]
             Self::Unknown8 => "unknown8",
             #[cfg(since_530)]
@@ -1247,6 +1257,10 @@ impl PlayerStat {
             "herblore" => Self::Herblore,
             "agility" => Self::Agility,
             "thieving" => Self::Thieving,
+            #[cfg(rev = "377")]
+            "slayer" => Self::Stat18,
+            #[cfg(rev = "377")]
+            "farming" => Self::Stat19,
             "stat18" => Self::Stat18,
             "stat19" => Self::Stat19,
             "runecraft" => Self::Runecraft,

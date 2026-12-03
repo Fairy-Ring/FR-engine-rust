@@ -17,33 +17,27 @@ fn read_lines(path: &Path) -> Vec<String> {
 }
 
 pub fn pack_wordenc(content_dir: &Path) -> Vec<u8> {
+    const WORDENC_ORDER: [&str; 4] = [
+        "badenc.txt",
+        "fragmentsenc.txt",
+        "tldlist.txt",
+        "domainenc.txt",
+    ];
+
     let wordenc_dir = content_dir.join("wordenc");
-    if !wordenc_dir.exists() {
-        return Vec::new();
-    }
-
-    let order_path = wordenc_dir.join("meta").join("wordenc.order");
-    let order: Vec<String> = fs::read_to_string(&order_path)
-        .unwrap_or_else(|e| panic!("Missing wordenc order file {}: {e}", order_path.display()))
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .map(|l| l.to_string())
-        .collect();
-
     let mut jag = JagFile::new();
-    for name in &order {
-        let data = match name.as_str() {
+    for name in WORDENC_ORDER {
+        let data = match name {
             "badenc.txt" => encode_badenc(&wordenc_dir),
             "fragmentsenc.txt" => encode_fragmentsenc(&wordenc_dir),
             "tldlist.txt" => encode_tldlist(&wordenc_dir),
             "domainenc.txt" => encode_domainenc(&wordenc_dir),
-            _ => panic!("Unexpected wordenc file in wordenc.order: {name}"),
+            _ => unreachable!(),
         };
         jag.write(name, data);
     }
 
-    debug!("Packed wordenc into Jag ({} entries)", order.len());
+    debug!("Packed wordenc into Jag ({} entries)", WORDENC_ORDER.len());
     jag.build(JagArchive::Wordenc.compression())
 }
 

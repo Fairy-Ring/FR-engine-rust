@@ -61,11 +61,11 @@ pub fn pack_objs(
         let props = &mark_client_params(props, &registry.param, &cache_params);
         #[cfg(since_647)]
         let has_objvar = props.iter().any(|(key, _)| key == "objvar");
-        #[cfg(before_530)]
+        #[cfg(all(before_530, not(rev = "377")))]
         let mut cert_props_owned;
-        #[cfg(before_530)]
+        #[cfg(all(before_530, not(rev = "377")))]
         let cert_props;
-        #[cfg(before_530)]
+        #[cfg(all(before_530, not(rev = "377")))]
         let props: &Vec<(String, String)> = if debugname.starts_with("cert_") {
             cert_props = vec![
                 (
@@ -98,6 +98,8 @@ pub fn pack_objs(
                 p
             }
         };
+        #[cfg(rev = "377")]
+        let props = configs.get(debugname).map_or(&[][..], Vec::as_slice);
 
         #[cfg(before_530)]
         let mut recol_s: Vec<(usize, u16)> = Vec::new();
@@ -105,6 +107,8 @@ pub fn pack_objs(
         let mut recol_d: Vec<(usize, u16)> = Vec::new();
         #[cfg(before_530)]
         let mut name = None;
+        #[cfg(rev = "377")]
+        let mut desc = None;
 
         for group in props.chunk_by(|a, b| batch_code(&a.0) == batch_code(&b.0)) {
             #[cfg(since_530)]
@@ -138,7 +142,7 @@ pub fn pack_objs(
 
                     // 3
                     "desc" => {
-                        #[cfg(before_530)]
+                        #[cfg(all(before_530, not(rev = "377")))]
                         {
                             client.p1(3);
                             client.pjstr(value);
@@ -147,6 +151,10 @@ pub fn pack_objs(
                         {
                             server.p1(3);
                             server.pjstr(value);
+                        }
+                        #[cfg(rev = "377")]
+                        {
+                            desc = Some(value);
                         }
                     }
 
@@ -266,7 +274,9 @@ pub fn pack_objs(
                             client.pbigid(v);
                         });
                         #[cfg(before_530)]
-                        parse_number(parts.next().expect("Missing wear offset"), |v| client.p1(v));
+                        parse_number(parts.next().expect("Missing wear offset"), |v: i32| {
+                            client.p1(v as u8)
+                        });
                         assert!(parts.next().is_none(), "Invalid manwear: {value}");
                     }
 
@@ -284,7 +294,9 @@ pub fn pack_objs(
                             client.pbigid(v);
                         });
                         #[cfg(before_530)]
-                        parse_number(parts.next().expect("Missing wear offset"), |v| client.p1(v));
+                        parse_number(parts.next().expect("Missing wear offset"), |v: i32| {
+                            client.p1(v as u8)
+                        });
                         assert!(parts.next().is_none(), "Invalid womanwear: {value}");
                     }
 
@@ -631,6 +643,11 @@ pub fn pack_objs(
             if let Some(name) = &name {
                 client.p1(2);
                 client.pjstr(name);
+            }
+            #[cfg(rev = "377")]
+            if let Some(desc) = desc {
+                client.p1(3);
+                client.pjstr(desc);
             }
 
             server.dat.extend_from_slice(&client.dat[start..]);

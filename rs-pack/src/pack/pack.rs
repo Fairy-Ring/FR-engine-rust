@@ -13,7 +13,9 @@ use crate::pack::names::AssetNames;
 use crate::pack::other::shader;
 #[cfg(since_530)]
 use crate::pack::other::{map, song};
-use crate::pack::pack_registry::{PackRegistry, PackedFile, validate_config_packs};
+#[cfg(not(rev = "377"))]
+use crate::pack::pack_registry::validate_config_packs;
+use crate::pack::pack_registry::{PackRegistry, PackedFile};
 #[cfg(all(since_530, before_742))]
 use crate::pack::texture;
 use crate::pack::util::verify_crc;
@@ -40,7 +42,7 @@ fn registry_key(pack_dir: &Path) -> Key {
 /// The registry a kind reads whole: it packs an entry for every id in it.
 fn own_registry(kind: &str) -> Option<&str> {
     match kind {
-        "dbtable" | "mes" => None,
+        "mes" => None,
         "quickchatcat" => Some("chatcat"),
         "quickchatphrase" => Some("chatphrase"),
         kind => Some(kind),
@@ -51,7 +53,6 @@ fn own_registry(kind: &str) -> Option<&str> {
 /// doesn't see.
 fn read_registries(kind: &str) -> &'static [&'static str] {
     match kind {
-        "dbrow" | "dbtable" => &["dbtable.pack"],
         "interface" => &["interface.order"],
         "mesanim" => &["mesanim.order"],
         _ => &[],
@@ -62,8 +63,13 @@ fn read_registries(kind: &str) -> &'static [&'static str] {
 /// types every kind can read.
 fn config_inputs(kind: &str) -> Vec<&str> {
     let mut exts = match kind {
+        #[cfg(not(rev = "377"))]
         "category" => vec![],
         "dbrow" => vec!["dbrow", "dbtable"],
+        #[cfg(rev = "377")]
+        "varpbit" => vec!["varbit", "varpbit"],
+        #[cfg(rev = "377")]
+        "category" => vec!["loc", "npc", "obj"],
         "obj" => vec!["obj", "varobj"],
         "controller" => vec!["controller", "varcon", "varconbit"],
         "varconbit" => vec!["varconbit", "varcon"],
@@ -446,6 +452,8 @@ impl FileCache {
 
         for path in files {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                #[cfg(rev = "377")]
+                let ext = if ext == "varbit" { "varpbit" } else { ext };
                 if Self::TEXT_EXTS.contains(&ext) {
                     if let Ok(text) = fs::read_to_string(&path) {
                         contents.insert(path.clone(), text);
@@ -717,7 +725,7 @@ pub fn pack_configs(
     pack_config_files(&files, pack_dir, verify)
 }
 
-/// Checks config names, registering additions only when verification is disabled.
+/// Checks config names and references. Revision 377 never edits its pack sources.
 pub fn check_configs(files: &ConfigFiles, pack_dir: &Path, verify: bool) -> Result<()> {
     let check = Stage::new(
         "config names",
@@ -726,9 +734,18 @@ pub fn check_configs(files: &ConfigFiles, pack_dir: &Path, verify: bool) -> Resu
             ("verify".to_owned(), Key::from(verify)),
         ],
     );
-    check.unit(0, &files.with_ext(FileCache::TEXT_EXTS), || {
-        validate_config_packs(files.read(), pack_dir, verify)?;
-        PackRegistry::load(pack_dir)?.check_content(files.read())?;
+    #[allow(unused_mut)]
+    let mut exts = FileCache::TEXT_EXTS.to_vec();
+    #[cfg(rev = "377")]
+    exts.push("varbit");
+    check.unit(0, &files.with_ext(&exts), || {
+        #[cfg(rev = "377")]
+        PackRegistry::load_for_configs(pack_dir, files.read())?.check_content(files.read())?;
+        #[cfg(not(rev = "377"))]
+        {
+            validate_config_packs(files.read(), pack_dir, verify)?;
+            PackRegistry::load(pack_dir)?.check_content(files.read())?;
+        }
         Ok(Vec::new())
     })?;
     check.finish(vec![("pack".to_owned(), registry_key(pack_dir))]);
@@ -741,6 +758,9 @@ pub fn pack_config_files(
     pack_dir: &Path,
     verify: bool,
 ) -> Result<HashMap<String, PackedFile>> {
+    #[cfg(rev = "377")]
+    let registry = PackRegistry::load_for_configs(pack_dir, files.read())?;
+    #[cfg(not(rev = "377"))]
     let registry = PackRegistry::load(pack_dir)?;
     let assets = pack_cached_assets(&registry, files, verify)?;
     #[cfg(since_530)]

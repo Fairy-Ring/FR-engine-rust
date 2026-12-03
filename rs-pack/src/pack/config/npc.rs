@@ -54,6 +54,14 @@ pub fn pack_npcs(
         let mut patrols: Vec<(i32, u8)> = Vec::new();
         #[cfg(before_530)]
         let mut has_vislevel = false;
+        #[cfg(rev = "377")]
+        let mut multivar = None;
+        #[cfg(rev = "377")]
+        let mut targets = Vec::new();
+        #[cfg(rev = "377")]
+        let mut active = true;
+        #[cfg(rev = "377")]
+        let mut desc = None;
 
         for group in props.chunk_by(|a, b| batch_code(&a.0) == batch_code(&b.0)) {
             #[cfg(since_530)]
@@ -85,7 +93,11 @@ pub fn pack_npcs(
 
                     // 3
                     "desc" => {
-                        #[cfg(before_530)]
+                        #[cfg(rev = "377")]
+                        {
+                            desc = Some(value);
+                        }
+                        #[cfg(all(before_530, not(rev = "377")))]
                         {
                             client.p1(3);
                             client.pjstr(value);
@@ -411,6 +423,25 @@ pub fn pack_npcs(
                         client.p2(v);
                     }),
 
+                    #[cfg(rev = "377")]
+                    "multivar" => multivar = Some(value.as_str()),
+
+                    #[cfg(rev = "377")]
+                    "multinpc" => {
+                        let (index, target) = value
+                            .split_once(',')
+                            .with_context(|| format!("{debugname}: invalid multinpc '{value}'"))?;
+                        targets.push((index.trim().parse()?, target.trim()));
+                    }
+
+                    #[cfg(rev = "377")]
+                    "active" => parse_bool(value, |v| {
+                        active = v;
+                        if !v {
+                            client.p1(107);
+                        }
+                    }),
+
                     // 107
                     #[cfg(since_530)]
                     "active" => parse_bool(value, |v| {
@@ -717,9 +748,22 @@ pub fn pack_npcs(
                 .iter()
                 .find(|(k, _)| k == "name")
                 .map(|(_, v)| v.as_str())
-                .unwrap_or(debugname);
-            client.p1(2);
-            client.pjstr(npc_name);
+                .or_else(|| {
+                    #[cfg(rev = "377")]
+                    if !active || multivar.is_some() {
+                        return None;
+                    }
+                    Some(debugname)
+                });
+            if let Some(npc_name) = npc_name {
+                client.p1(2);
+                client.pjstr(npc_name);
+            }
+            #[cfg(rev = "377")]
+            if let Some(desc) = desc {
+                client.p1(3);
+                client.pjstr(desc);
+            }
 
             // models (opcode 1)
             if !models.is_empty() {
@@ -743,6 +787,17 @@ pub fn pack_npcs(
             if !has_vislevel {
                 client.p1(95);
                 client.p2(1);
+            }
+            #[cfg(rev = "377")]
+            if let Some(var) = multivar {
+                pack_377_multi(
+                    &mut client,
+                    (106, var),
+                    &targets,
+                    &registry.npc,
+                    registry,
+                    debugname,
+                )?;
             }
 
             server.dat.extend_from_slice(&client.dat[start..]);

@@ -56,10 +56,11 @@ struct Args {
     management_port: Option<u16>,
     #[arg(long, env = "RS_MANAGEMENT_HOST", default_value_t = Ipv4Addr::LOCALHOST.to_string())]
     management_host: String,
-    #[arg(long, default_value = "../content")]
+    #[arg(long, env = "BUILD_SRC_DIR", default_value = rs_pack::CONTENT_DIR)]
     content_dir: PathBuf,
-    #[arg(long, default_value = "data/pack")]
-    pack_dir: PathBuf,
+    /// Resolve pack IDs from this directory (default: <content-dir>/pack).
+    #[arg(long)]
+    pack_dir: Option<PathBuf>,
     #[arg(long, default_value = "public")]
     public_dir: PathBuf,
     #[arg(long, default_value = ".keys/classic/private.pem")]
@@ -248,10 +249,14 @@ async fn main() -> Result<()> {
     info!("TCP game port: {}", args.tcp_port);
 
     init_collision();
+    let pack_dir = args
+        .pack_dir
+        .unwrap_or_else(|| args.content_dir.join("pack"));
     let (store, scripts) = pack_all(
         &args.content_dir,
-        &args.pack_dir,
-        args.pack_cache.then_some(Path::new("data/pack-cache/377")),
+        &pack_dir,
+        args.pack_cache
+            .then_some(Path::new(rs_pack::PACK_CACHE_DIR)),
         args.verify,
         args.members,
     )?;

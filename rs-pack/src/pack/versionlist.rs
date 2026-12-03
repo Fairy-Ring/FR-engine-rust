@@ -30,12 +30,17 @@ pub fn build_version_list(
     let (map_version, map_crc) = build(archive::MAPS, &meta.map_version, &meta.map_crc);
 
     let mut model_index = Packet::new(meta.model_flags.len() + 16);
-    for &flag in &meta.model_flags {
-        model_index.p1(flag);
+    let model_blobs = &cache[archive::MODELS as usize - 1];
+    for (id, &flag) in meta.model_flags.iter().enumerate() {
+        let present = model_blobs.get(id).is_some_and(|blob| !blob.is_empty());
+        model_index.p1(if present { flag } else { 0 });
     }
     let mut midi_index = Packet::new(meta.midi_version.len() + 16);
+    let midi_blobs = &cache[archive::MIDI as usize - 1];
     for id in 0..meta.midi_version.len() {
-        midi_index.p1(midi_jingles.get(id).copied().unwrap_or(false) as u8);
+        let is_jingle = midi_blobs.get(id).is_some_and(|blob| !blob.is_empty())
+            && midi_jingles.get(id).copied().unwrap_or(false);
+        midi_index.p1(is_jingle as u8);
     }
     let mut map_index = Packet::new(meta.maps.len() * 7 + 16);
     for m in &meta.maps {

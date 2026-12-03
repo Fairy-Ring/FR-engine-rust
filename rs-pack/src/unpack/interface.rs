@@ -502,6 +502,10 @@ fn export_type_specific(lines: &mut Vec<String>, com: &IfTypeRaw, ctx: &Ctx) {
             }
             export_options(lines, com);
         }
+        #[cfg(rev = "377")]
+        IfComponentType::Tooltip => lines.push(format!("text={}", com.text)),
+        #[cfg(rev = "377")]
+        IfComponentType::Unused => {}
     }
 }
 

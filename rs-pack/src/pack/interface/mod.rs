@@ -320,7 +320,13 @@ pub fn pack_interfaces(
         server.pjstr(registry.interface.get_by_id(id).unwrap());
         server.p1(src.get("type").map(|t| t == "overlay").unwrap_or(false) as u8);
 
-        let com_type = IfComponentType::from_config_str(src.get("type").unwrap());
+        let com_type = match src.get("type") {
+            Some(kind) => IfComponentType::from_config_str(kind),
+            #[cfg(rev = "377")]
+            None => IfComponentType::Unused,
+            #[cfg(not(rev = "377"))]
+            None => panic!("Missing type for interface component {id}"),
+        };
         client.p1(com_type as u8);
         server.p1(com_type as u8);
 
@@ -752,6 +758,12 @@ pub fn pack_interfaces(
                 client.pjstr(get_string(src.get(&format!("option{j}"))));
                 server.pjstr(get_string(src.get(&format!("option{j}"))));
             }
+        }
+
+        #[cfg(rev = "377")]
+        if com_type == IfComponentType::Tooltip {
+            client.pjstr(get_string(src.get("text")));
+            server.pjstr(get_string(src.get("text")));
         }
 
         if button_type == IfButtonType::Target || com_type == IfComponentType::Inv {

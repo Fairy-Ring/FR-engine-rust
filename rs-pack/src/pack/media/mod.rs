@@ -10,13 +10,8 @@ use crate::pack::incremental::Stage;
 use crate::pack::js5::{PreparedGroup, insert_archive, load_name_hashes, versions_dep};
 #[cfg(since_530)]
 use crate::pack::names::{AssetNames, archive_name};
-#[cfg(before_530)]
-use crate::pack::util::{media, palette};
-#[cfg(before_530)]
-use crate::sheet::Parsed;
 #[cfg(since_530)]
 use crate::{sheet, tga};
-#[cfg(since_530)]
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(before_530)]
 use rs_io::jag::JagFile;
@@ -25,61 +20,259 @@ use rs_io::js5::index::FileInfo;
 use std::collections::HashMap;
 use std::fs;
 #[cfg(before_530)]
-use std::mem::take;
+use std::io::Cursor;
 use std::path::Path;
+#[cfg(before_530)]
+use std::path::PathBuf;
 #[cfg(before_530)]
 use tracing::debug;
 
 #[cfg(before_530)]
-pub fn pack_media_jag(content_dir: &Path) -> Vec<u8> {
-    let sprite_dir = content_dir.join("sprites");
-    if !sprite_dir.exists() {
-        panic!("Could not find sprites dir");
-    }
+pub(crate) fn encode_source_image(
+    index: &mut Vec<u8>,
+    source_dir: &Path,
+    safe_name: &str,
+) -> Result<Vec<u8>> {
+    let image_path = source_dir.join(format!("{safe_name}.png"));
+    let image =
+        fs::read(&image_path).with_context(|| format!("reading {}", image_path.display()))?;
+    let mut reader = png::Decoder::new(Cursor::new(image.as_slice()))
+        .read_info()
+        .with_context(|| format!("decoding {}", image_path.display()))?;
+    let size = reader
+        .output_buffer_size()
+        .context("PNG output size overflow")?;
+    let mut pixels = vec![0; size];
+    let info = reader.next_frame(&mut pixels)?;
+    pixels.truncate(info.buffer_size());
+    ensure!(
+        info.bit_depth == png::BitDepth::Eight,
+        "Unsupported PNG bit depth {:?} in {}",
+        info.bit_depth,
+        image_path.display()
+    );
+    let (width, height) = (info.width as usize, info.height as usize);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => {
+            let mut rgba = Vec::with_capacity(width * height * 4);
+            for rgb in pixels.chunks_exact(3) {
+                rgba.extend_from_slice(rgb);
+                rgba.push(255);
+            }
+            rgba
+        }
+        other => bail!(
+            "Unsupported PNG color type {other:?} in {}",
+            image_path.display()
+        ),
+    };
 
-    let jag_entry_order: Vec<String> =
-        fs::read_to_string(sprite_dir.join("meta").join("sprite.order"))
-            .expect("Missing sprite.order")
+    let metadata_path = source_dir.join("meta").join(format!("{safe_name}.opt"));
+    let (tile_width, tile_height) = if metadata_path.is_file() {
+        let metadata = fs::read_to_string(&metadata_path)
+            .with_context(|| format!("reading {}", metadata_path.display()))?;
+        let dimensions = metadata
             .lines()
-            .filter(|l| !l.is_empty())
-            .map(|l| l.to_string())
-            .collect();
+            .next()
+            .context("missing sprite dimensions")?
+            .trim();
+        let (width, height) = dimensions
+            .split_once('x')
+            .context("expected sprite dimensions as widthxheight")?;
+        (width.parse::<usize>()?, height.parse::<usize>()?)
+    } else {
+        (width, height)
+    };
+    ensure!(
+        tile_width > 0 && tile_height > 0 && width % tile_width == 0 && height % tile_height == 0,
+        "Invalid image metadata in {}",
+        image_path.display()
+    );
 
-    let index_order = media::read_index_order(&sprite_dir);
-    let mut index: Vec<u8> = Vec::new();
-    let mut dat_map: HashMap<String, Vec<u8>> = HashMap::new();
-
-    let mut groups: Vec<(String, Parsed)> = index_order
-        .iter()
-        .map(|name| {
-            let group = media::read_group(&sprite_dir.join(format!("{name}.tga")));
-            (name.clone(), group)
-        })
-        .collect();
-    palette::derive_media(&mut groups);
-
-    for (name, group) in &groups {
-        let data = media::emit_group(&mut index, group);
-        dat_map.insert(name.clone(), data);
-    }
-
-    if dat_map.is_empty() {
-        return Vec::new();
-    }
-
-    let mut jag = JagFile::new();
-    for entry in &jag_entry_order {
-        if entry == "index" {
-            jag.write("index.dat", take(&mut index));
-        } else if let Some(dat) = dat_map.remove(entry.as_str()) {
-            jag.write(&format!("{entry}.dat"), dat);
+    let magenta = [255, 0, 255];
+    let mut palette = vec![magenta];
+    let mut palette_indices = HashMap::new();
+    palette_indices.insert(magenta, 0u8);
+    for pixel in rgba.chunks_exact(4) {
+        let rgb = [pixel[0], pixel[1], pixel[2]];
+        if let std::collections::hash_map::Entry::Vacant(entry) = palette_indices.entry(rgb) {
+            ensure!(
+                palette.len() < 255,
+                "More than 255 sprite colours in {}",
+                image_path.display()
+            );
+            let color_index = palette.len() as u8;
+            palette.push(rgb);
+            entry.insert(color_index);
         }
     }
 
-    debug!("Packed sprite groups into media Jag");
-    jag.build(JagArchive::Media.compression())
+    let mut data = Vec::new();
+    let offset = index.len() as u16;
+    data.extend_from_slice(&offset.to_be_bytes());
+    index.extend_from_slice(&(tile_width as u16).to_be_bytes());
+    index.extend_from_slice(&(tile_height as u16).to_be_bytes());
+    index.push(palette.len() as u8);
+    for color in palette.iter().skip(1) {
+        index.extend_from_slice(color);
+    }
+
+    let columns = width / tile_width;
+    let rows = height / tile_height;
+    for y in 0..rows {
+        for x in 0..columns {
+            encode_source_frame(
+                index,
+                &mut data,
+                &rgba,
+                width,
+                x * tile_width,
+                y * tile_height,
+                tile_width,
+                tile_height,
+                &palette_indices,
+            );
+        }
+    }
+    Ok(data)
 }
 
+#[cfg(before_530)]
+fn encode_source_frame(
+    index: &mut Vec<u8>,
+    data: &mut Vec<u8>,
+    pixels: &[u8],
+    image_width: usize,
+    origin_x: usize,
+    origin_y: usize,
+    tile_width: usize,
+    tile_height: usize,
+    palette_indices: &HashMap<[u8; 3], u8>,
+) {
+    let rgb_at = |x: usize, y: usize| {
+        let offset = (y * image_width + x) * 4;
+        [pixels[offset], pixels[offset + 1], pixels[offset + 2]]
+    };
+    let mut left = tile_width;
+    let mut top = tile_height;
+    let mut right = 0;
+    let mut bottom = 0;
+    let mut has_content = false;
+    for y in 0..tile_height {
+        for x in 0..tile_width {
+            if rgb_at(origin_x + x, origin_y + y) != [255, 0, 255] {
+                has_content = true;
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    let (crop_x, crop_y, width, height) = if has_content {
+        (left, top, right - left + 1, bottom - top + 1)
+    } else {
+        (0, 0, tile_width, tile_height)
+    };
+
+    let mut row_transitions = 0;
+    let mut column_transitions = 0;
+    let mut previous_row = None;
+    let mut previous_column = None;
+    for i in 0..width * height {
+        let row = rgb_at(origin_x + crop_x + i % width, origin_y + crop_y + i / width);
+        let column = rgb_at(
+            origin_x + crop_x + i / height,
+            origin_y + crop_y + i % height,
+        );
+        if let Some(previous) = previous_row {
+            row_transitions += usize::from(row != previous);
+            column_transitions += usize::from(column != previous_column.unwrap());
+        }
+        previous_row = Some(row);
+        previous_column = Some(column);
+    }
+    let pixel_order = u8::from(column_transitions < row_transitions);
+    index.push(crop_x as u8);
+    index.push(crop_y as u8);
+    index.extend_from_slice(&(width as u16).to_be_bytes());
+    index.extend_from_slice(&(height as u16).to_be_bytes());
+    index.push(pixel_order);
+
+    if pixel_order == 1 {
+        for x in 0..width {
+            for y in 0..height {
+                data.push(palette_indices[&rgb_at(origin_x + crop_x + x, origin_y + crop_y + y)]);
+            }
+        }
+    } else {
+        for y in 0..height {
+            for x in 0..width {
+                data.push(palette_indices[&rgb_at(origin_x + crop_x + x, origin_y + crop_y + y)]);
+            }
+        }
+    }
+}
+
+#[cfg(before_530)]
+fn collect_pngs(directory: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    if !directory.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect_pngs(&path, out)?;
+        } else if path.extension().is_some_and(|extension| extension == "png") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(before_530)]
+pub fn pack_media_jag(content_dir: &Path) -> Vec<u8> {
+    let sprite_dir = content_dir.join("sprites");
+    let mut sprites = Vec::new();
+    collect_pngs(&sprite_dir, &mut sprites)
+        .unwrap_or_else(|e| panic!("Could not enumerate sprites: {e:#}"));
+    // Match the source packer's lexical file order, with sheets grouped last.
+    sprites.sort_by(|a, b| {
+        let has_metadata = |path: &Path| {
+            let name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            sprite_dir.join("meta").join(format!("{name}.opt")).exists()
+        };
+        has_metadata(a)
+            .cmp(&has_metadata(b))
+            .then_with(|| a.file_name().cmp(&b.file_name()))
+    });
+    let sprite_count = sprites.len();
+    let mut index = Vec::new();
+    let mut groups = Vec::with_capacity(sprites.len());
+    for path in sprites {
+        let name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_else(|| panic!("Invalid sprite filename: {}", path.display()))
+            .to_owned();
+        let data = encode_source_image(&mut index, &sprite_dir, &name)
+            .unwrap_or_else(|e| panic!("Could not pack sprite {name}: {e:#}"));
+        groups.push((name, data));
+    }
+
+    let mut jag = JagFile::new();
+    jag.write("index.dat", index);
+    for (name, data) in groups {
+        jag.write(&format!("{name}.dat"), data);
+    }
+    debug!("Packed {sprite_count} sprites into media Jag");
+    jag.build(JagArchive::Media.compression())
+}
 #[cfg(since_530)]
 pub fn pack_archive(
     store: &mut PackedCache,

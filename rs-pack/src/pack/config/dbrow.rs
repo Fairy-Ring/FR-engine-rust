@@ -5,7 +5,7 @@ use super::dbtable::{ColumnDef, PROP_LIST, PROP_REQUIRED, parse_column_def};
 use crate::ParamValue;
 use crate::pack::config::param::*;
 use crate::pack::pack::{FileCache, parse_config_sections_cached};
-use crate::pack::pack_registry::{PackFile, PackRegistry, PackedFile};
+use crate::pack::pack_registry::{PackRegistry, PackedFile};
 use crate::pack::packed_data::PackedData;
 use crate::pack::util::parse_csv_values;
 use crate::types::ScriptVarType;
@@ -18,7 +18,7 @@ pub fn pack_dbrows(
     constants: &HashMap<String, String>,
 ) -> Result<PackedFile> {
     let row_pack = &registry.dbrow;
-    let table_pack = PackFile::load(&registry.pack_dir().join("dbtable.pack"))?;
+    let table_pack = &registry.dbtable;
 
     let table_configs = parse_config_sections_cached(file_cache, "dbtable", constants)?;
     let mut table_schemas: HashMap<&str, Vec<ColumnDef>> = HashMap::new();

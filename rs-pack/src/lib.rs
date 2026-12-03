@@ -64,12 +64,14 @@ use crate::pack::incremental::{Hash, Key, remember};
 use crate::pack::incremental::{Stage, files_under};
 #[cfg(before_530)]
 use crate::pack::media::pack_media_jag;
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 use crate::pack::model::pack_models;
 #[cfg(before_530)]
 use crate::pack::names::AssetNames;
 #[cfg(all(since_244, before_530))]
-use crate::pack::ondemand::{OndemandArtifacts, build_ondemand_artifacts};
+use crate::pack::ondemand::OndemandArtifacts;
+#[cfg(all(since_244, before_530, not(rev = "377")))]
+use crate::pack::ondemand::build_ondemand_artifacts;
 #[cfg(before_530)]
 use crate::pack::other::map::{self, pack_maps};
 #[cfg(before_530)]
@@ -89,13 +91,15 @@ use crate::pack::texture::pack_textures_jag;
 use crate::pack::title::pack_title_jag;
 #[cfg(before_530)]
 use crate::pack::wordenc::pack_wordenc;
+#[cfg(rev = "377")]
+use crate::pack::{model_flags, ondemand::build_ondemand_artifacts_377};
 #[cfg(before_530)]
 use crate::types::MapSquares;
 #[cfg(all(since_244, before_530))]
 use crate::types::OndemandBlobs;
 #[cfg(all(since_244, before_530))]
 use crate::unpack::model::load_existing_pack;
-use anyhow::Result;
+use anyhow::{Context, Result};
 #[cfg(since_530)]
 use rayon::ThreadPoolBuilder;
 #[cfg(before_530)]
@@ -138,14 +142,10 @@ pub mod zone_csv;
 
 pub use crate::types::ParamValue;
 
-macro_rules! rev_content_path {
-    ($suffix:literal) => {
-        concat!("content/", env!("REV"), $suffix)
-    };
-}
-
-pub const CONTENT_DIR: &str = rev_content_path!("");
-pub const PACK_DIR: &str = rev_content_path!("/pack");
+/// The sibling content checkout, as `FR-engine` treats `BUILD_SRC_DIR`.
+/// Revisions no longer select a per-revision content directory.
+pub const CONTENT_DIR: &str = "../content";
+pub const PACK_DIR: &str = "../content/pack";
 /// What packs made, reused while their sources are unchanged.
 pub const PACK_CACHE_DIR: &str = concat!("data/pack-cache/", env!("REV"));
 
@@ -235,8 +235,7 @@ pub(crate) mod config_crc {
     pub const HUNT: i32 = 1104745215;
 }
 
-// TODO(M1-377): replace the borrowed 289 config CRCs with 377's.
-#[cfg(any(rev = "289", rev = "377"))]
+#[cfg(rev = "289")]
 pub(crate) mod config_crc {
     pub const SEQ: i32 = -2029399626;
     pub const LOC: i32 = -795412965;
@@ -252,6 +251,24 @@ pub(crate) mod config_crc {
     pub const MES: i32 = 1145177955;
     pub const PARAM: i32 = -918994068;
     pub const HUNT: i32 = 1104745215;
+}
+
+/// CRC32s of the decoded client tables in the original revision-377 cache.
+#[cfg(rev = "377")]
+pub(crate) mod config_crc {
+    pub const SEQ: i32 = 1122990828;
+    pub const LOC: i32 = 967458629;
+    pub const FLO: i32 = 691874834;
+    pub const IDK: i32 = -182730988;
+    pub const VARP: i32 = -1587312319;
+    pub const NPC: i32 = 455764595;
+    pub const OBJ: i32 = 122666554;
+    pub const SPOTANIM: i32 = 2029068104;
+    pub const INTERFACE: i32 = 1151502861;
+    pub const VARPBIT: i32 = -1350285786;
+    pub const MESANIM: i32 = -248207433;
+    pub const MES: i32 = 1613329340;
+    pub const PARAM: i32 = -2043418374;
 }
 
 #[cfg(rev = "530")]
@@ -384,7 +401,7 @@ pub(crate) const CONFIG_TYPE_CRCS: &[(&str, i32)] = &[
     ("mes", config_crc::MES),
     #[cfg(since_274)]
     ("param", config_crc::PARAM),
-    #[cfg(since_274)]
+    #[cfg(all(since_274, not(rev = "377")))]
     ("hunt", config_crc::HUNT),
     #[cfg(since_530)]
     ("enum", config_crc::ENUM),
@@ -542,6 +559,9 @@ pub fn pack_all(
 
     let config_files = ConfigFiles::new(&source.join("scripts"));
     check_configs(&config_files, pack, verify)?;
+    #[cfg(rev = "377")]
+    let registry = PackRegistry::load_for_configs(pack, config_files.read())?;
+    #[cfg(not(rev = "377"))]
     let registry = PackRegistry::load(pack)?;
     let names = AssetNames::load(pack)?;
     let map_dirs = map::source_dirs(source);
@@ -578,10 +598,7 @@ pub fn pack_all(
     ) = thread::scope(|s| {
         let h_scripts = s.spawn(|| {
             debug!("Compiling RuneScript sources...");
-            match compile_runescript(source, pack) {
-                Ok(bytes) => bytes,
-                Err(e) => panic!("RuneScript compilation failed: {}", e),
-            }
+            compile_runescript(source, pack).context("RuneScript compilation failed")
         });
         let h_assets = s.spawn(|| pack_config_files(&config_files, pack, verify));
         let h_media = s.spawn(|| {
@@ -600,6 +617,7 @@ pub fn pack_all(
             sources.push(source.join("binary").join("title.jpg"));
             cached("title", sources, Vec::new(), || pack_title_jag(source))
         });
+        #[cfg(not(rev = "377"))]
         let h_models = s.spawn(|| {
             let mut sources = files_under(&[source.join("models")]);
             for name in ["model", "anim", "base"] {
@@ -624,15 +642,26 @@ pub fn pack_all(
         let h_jingles = s.spawn(|| pack_midis(source, "jingles"));
         let h_songs = s.spawn(|| pack_midis(source, "songs"));
         let h_maps = s.spawn(|| pack_maps(source));
-        #[cfg(since_244)]
+        #[cfg(all(since_244, not(rev = "377")))]
         let h_ondemand = s.spawn(|| build_ondemand_artifacts(source, pack));
 
         let assets = unwrap_thread("assets", h_assets.join()).unwrap();
+        #[cfg(rev = "377")]
+        let mut assets = assets;
+        #[cfg(rev = "377")]
+        let h_ondemand = {
+            let flags = model_flags::build(registry.model.max as usize, &mut assets, &spawns)
+                .unwrap_or_else(|e| panic!("Model flags: {e:#}"));
+            s.spawn(move || {
+                build_ondemand_artifacts_377(source, pack, &flags)
+                    .unwrap_or_else(|e| panic!("On-demand archives: {e:#}"))
+            })
+        };
         let (mapsquares, mapcrcs, multimap, freemap, worldmap) =
             unwrap_thread("maps", h_maps.join());
         // The world map needs packed configs, so it starts once they are done
         // and overlaps the rest (script compilation is the long pole).
-        let h_worldmap = {
+        let h_worldmap = worldmap.map(|worldmap| {
             let dat = |name: &str| assets[name].server.dat.clone();
             let (flo, loc, npc) = (dat("flo"), dat("loc"), dat("npc"));
             let (multimap, freemap) = (multimap.clone(), freemap.clone());
@@ -651,27 +680,30 @@ pub fn pack_all(
                     worldmap.build(source, &flo, &loc, &npc, spawns, &multimap, &freemap)
                 })
             })
-        };
-        let (script_dat, script_idx) = unwrap_thread("scripts", h_scripts.join());
+        });
+        let (script_dat, script_idx) = unwrap_thread("scripts", h_scripts.join())?;
         let media = unwrap_thread("media", h_media.join());
         let textures = unwrap_thread("textures", h_textures.join());
         let title = unwrap_thread("title", h_title.join());
-        let models = unwrap_thread("models", h_models.join());
+        #[cfg(not(rev = "377"))]
+        let models = Some(unwrap_thread("models", h_models.join()));
+        #[cfg(rev = "377")]
+        let models = None;
         let sounds = unwrap_thread("sounds", h_sounds.join());
         let wordenc = unwrap_thread("wordenc", h_wordenc.join());
         let jingles = unwrap_thread("jingles", h_jingles.join());
         let songs = unwrap_thread("songs", h_songs.join());
-        let worldmap = unwrap_thread("worldmap", h_worldmap.join());
+        let worldmap = h_worldmap.map(|job| unwrap_thread("worldmap", job.join()));
         #[cfg(since_244)]
         {
             ondemand = Some(unwrap_thread("ondemand", h_ondemand.join()));
         }
 
-        (
+        Ok::<_, anyhow::Error>((
             script_dat, script_idx, assets, media, textures, title, models, sounds, wordenc,
             jingles, songs, mapsquares, mapcrcs, multimap, freemap, worldmap,
-        )
-    });
+        ))
+    })?;
 
     #[cfg(since_244)]
     let ondemand = ondemand.expect("ondemand thread did not run");
@@ -699,10 +731,14 @@ pub fn pack_all(
 
     insert_jag(&mut crcs, &mut jags, JagArchive::Media, media, verify);
     // Served for the website's map viewer; not in the client's CRC table.
-    jags.insert("worldmap", Arc::from(worldmap));
+    if let Some(worldmap) = worldmap {
+        jags.insert("worldmap", Arc::from(worldmap));
+    }
     insert_jag(&mut crcs, &mut jags, JagArchive::Textures, textures, verify);
     insert_jag(&mut crcs, &mut jags, JagArchive::Title, title, verify);
-    insert_jag(&mut crcs, &mut jags, JagArchive::Models, models, verify);
+    if let Some(models) = models {
+        insert_jag(&mut crcs, &mut jags, JagArchive::Models, models, verify);
+    }
     insert_jag(&mut crcs, &mut jags, JagArchive::Sounds, sounds, verify);
     insert_jag(&mut crcs, &mut jags, JagArchive::Wordenc, wordenc, verify);
 
@@ -1048,18 +1084,42 @@ where
 }
 
 #[cfg(before_530)]
-fn assemble_config_jag(assets: &mut HashMap<String, PackedFile>, pack_dir: &Path) -> Vec<u8> {
-    let order: Vec<String> = fs::read_to_string(pack_dir.join("config.order"))
-        .expect("Missing config.order")
+fn assemble_config_jag(assets: &mut HashMap<String, PackedFile>, _pack_dir: &Path) -> Vec<u8> {
+    // FR-engine writes the transmitted tables in this order on a clean build.
+    #[cfg(rev = "377")]
+    let order = [
+        "seq.dat",
+        "seq.idx",
+        "loc.dat",
+        "loc.idx",
+        "flo.dat",
+        "flo.idx",
+        "spotanim.dat",
+        "spotanim.idx",
+        "npc.dat",
+        "npc.idx",
+        "obj.dat",
+        "obj.idx",
+        "idk.dat",
+        "idk.idx",
+        "varp.dat",
+        "varp.idx",
+        "varbit.dat",
+        "varbit.idx",
+    ];
+    #[cfg(not(rev = "377"))]
+    let order_file =
+        fs::read_to_string(_pack_dir.join("config.order")).expect("Missing config.order");
+    #[cfg(not(rev = "377"))]
+    let order: Vec<&str> = order_file
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(str::to_string)
         .collect();
 
     let mut clients: HashMap<&str, _> = HashMap::new();
-    for entry in &order {
-        let kind = entry.split_once('.').map_or(entry.as_str(), |(k, _)| k);
+    for &entry in &order {
+        let kind = entry.split_once('.').map_or(entry, |(k, _)| k);
         let config = if kind == "varbit" { "varpbit" } else { kind };
         if !clients.contains_key(kind)
             && let Some(client) = assets.get_mut(config).and_then(|pf| pf.client.take())

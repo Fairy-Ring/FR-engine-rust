@@ -24,7 +24,7 @@ pub struct FloTypeRaw {
     pub texture_u16_raw: u16,
     pub overlay: bool,
     pub occlude: bool,
-    #[cfg(since_530)]
+    #[cfg(any(rev = "377", since_530))]
     pub water_color: Option<i32>,
     #[cfg(since_530)]
     pub op8_flomark: bool,
@@ -65,7 +65,7 @@ impl CacheType for FloTypeRaw {
             texture_u16_raw: 0,
             overlay: false,
             occlude: true,
-            #[cfg(since_530)]
+            #[cfg(any(rev = "377", since_530))]
             water_color: None,
             #[cfg(since_530)]
             op8_flomark: false,
@@ -114,7 +114,7 @@ impl CacheType for FloTypeRaw {
             }
             5 => self.occlude = false,
             6 => self.debugname = buf.gjstr(STRING_TERMINATOR).into_boxed_str(),
-            #[cfg(since_530)]
+            #[cfg(any(rev = "377", since_530))]
             7 => self.water_color = Some(buf.g3()),
             #[cfg(since_530)]
             8 => self.op8_flomark = true,

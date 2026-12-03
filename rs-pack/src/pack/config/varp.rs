@@ -28,8 +28,14 @@ pub fn pack_varps(
         client.start_entry();
 
         let Some((debugname, props)) = config_entry("varp", pack, &configs, id) else {
+            #[cfg(rev = "377")]
+            {
+                server.finish_entry();
+                client.finish_entry();
+            }
+            #[cfg(not(rev = "377"))]
             server.skip_entry();
-            #[cfg(before_530)]
+            #[cfg(all(before_530, not(rev = "377")))]
             client.skip_entry();
             continue;
         };

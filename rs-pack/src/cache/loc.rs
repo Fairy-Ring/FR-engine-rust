@@ -178,7 +178,7 @@ pub struct LocTypeRaw {
     pub models: Option<Box<[LocModelShape]>>,
     pub name: Option<Box<str>>,
     pub desc: Option<Box<str>>,
-    #[cfg(since_530)]
+    #[cfg(any(rev = "377", since_530))]
     pub hd_models: Option<Box<[LocModelShape]>>,
     pub width: u8,
     pub length: u8,
@@ -319,7 +319,7 @@ impl CacheType for LocTypeRaw {
             models: None,
             name: None,
             desc: None,
-            #[cfg(since_530)]
+            #[cfg(any(rev = "377", since_530))]
             hd_models: None,
             width: 1,
             length: 1,
@@ -706,7 +706,7 @@ impl CacheType for LocTypeRaw {
 impl LocTypeRaw {
     fn set_models(&mut self, models: Box<[LocModelShape]>) {
         // A repeated model opcode is the low detail set.
-        #[cfg(all(since_530, before_647))]
+        #[cfg(any(rev = "377", all(since_530, before_647)))]
         if self.models.is_some() {
             self.hd_models = Some(models);
             return;
@@ -717,7 +717,7 @@ impl LocTypeRaw {
     #[cfg(since_289)]
     fn decode_multiloc(&mut self, buf: &mut Packet, has_default: bool) {
         self.transform_varpbit = read_id(buf);
-        if cfg!(since_530) {
+        if cfg!(any(rev = "377", since_530)) {
             self.transform_varp = read_id(buf);
         }
         let default = if has_default {

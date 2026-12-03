@@ -106,19 +106,19 @@ pub fn pack_spotanims(
                 }),
 
                 // 7
-                "ambient" => parse_number(value, |v| {
+                "ambient" => parse_number(value, |v: i32| {
                     client.p1(7);
-                    client.p1(v);
+                    client.p1(v as u8);
                     server.p1(7);
-                    server.p1(v);
+                    server.p1(v as u8);
                 }),
 
                 // 8
-                "contrast" => parse_number(value, |v| {
+                "contrast" => parse_number(value, |v: i32| {
                     client.p1(8);
-                    client.p1(v);
+                    client.p1(v as u8);
                     server.p1(8);
-                    server.p1(v);
+                    server.p1(v as u8);
                 }),
 
                 #[cfg(all(since_530, before_647))]

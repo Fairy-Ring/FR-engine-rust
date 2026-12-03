@@ -225,8 +225,7 @@ pub const EXPECTED_CRCS: &[Option<i32>] = &[
     Some(-759577225),
 ];
 
-// TODO(M1-377): replace the borrowed 289 archive CRCs with 377's.
-#[cfg(any(rev = "289", rev = "377"))]
+#[cfg(rev = "289")]
 pub const EXPECTED_CRCS: &[Option<i32>] = &[
     Some(-564448443),
     Some(1760335781),
@@ -236,6 +235,18 @@ pub const EXPECTED_CRCS: &[Option<i32>] = &[
     Some(915347346),
     Some(455063218),
     Some(-1491954823),
+];
+
+#[cfg(rev = "377")]
+pub const EXPECTED_CRCS: &[Option<i32>] = &[
+    Some(-1794511643),
+    Some(-1998798937),
+    Some(1433713710),
+    Some(-1592896084),
+    Some(999217025),
+    Some(-1741782021),
+    Some(-2063599502),
+    Some(1123906948),
 ];
 
 #[cfg(rev = "530")]

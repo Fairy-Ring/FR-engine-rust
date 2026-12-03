@@ -16,7 +16,12 @@ pub struct PrivatePack {
 }
 
 impl PrivatePack {
+    #[cfg(any(not(rev = "377"), test))]
     pub fn copy(pack: &Path) -> Result<Self> {
+        Self::copy_selected(pack, |_| true)
+    }
+
+    pub fn copy_selected(pack: &Path, keep: impl Fn(&Path) -> bool) -> Result<Self> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
@@ -27,7 +32,7 @@ impl PrivatePack {
         ));
         fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let private = Self { dir };
-        copy_files(pack, &private.dir)
+        copy_files(pack, &private.dir, keep)
             .with_context(|| format!("copying {} to compile against", pack.display()))?;
         Ok(private)
     }
@@ -76,6 +81,7 @@ impl Drop for PrivatePack {
 }
 
 /// Replaces a registry atomically so concurrent readers never see a partial file.
+#[cfg(any(since_530, test))]
 pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(
@@ -92,11 +98,14 @@ pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 /// Copies registry files without unfinished temporary files.
-fn copy_files(pack: &Path, to: &Path) -> io::Result<()> {
+fn copy_files(pack: &Path, to: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<()> {
     for entry in fs::read_dir(pack)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_string_lossy().ends_with(".tmp") || !entry.file_type()?.is_file() {
+        if !keep(Path::new(&name))
+            || name.to_string_lossy().ends_with(".tmp")
+            || !entry.file_type()?.is_file()
+        {
             continue;
         }
         fs::copy(entry.path(), to.join(name))?;

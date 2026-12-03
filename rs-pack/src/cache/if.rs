@@ -553,6 +553,10 @@ impl IfTypeRaw {
                 com.operable = buf.g1() != 0;
                 com.iop = (0..5).map(|_| buf.gjstr(STRING_TERMINATOR)).collect();
             }
+            #[cfg(rev = "377")]
+            IfComponentType::Tooltip => com.text = buf.gjstr(STRING_TERMINATOR),
+            #[cfg(rev = "377")]
+            IfComponentType::Unused => {}
             #[cfg(since_530)]
             IfComponentType::Line => {
                 com.line_width = buf.g1();

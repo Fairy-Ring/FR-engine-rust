@@ -12,3 +12,6 @@
 2. **Lost City (`LostCityRS`)**:
    - Revision-377 protocol, RuneScript semantics, and content conventions build upon the open preservation work of the Lost City / LostCityRS community.
    - Fairy Ring is an independent fork and is not affiliated with or endorsed by Lost City or RustCityRS.
+
+3. **RustCityRS / `rs-runec` (MIT License; Neptune-derived components under `LICENSE.neptune`):**
+   - Vendored from `RustCityRS/rs-compiler` at commit `e6cd8f97`, with `LICENSE.md` and `LICENSE.neptune` preserved in `rs-runec/`.

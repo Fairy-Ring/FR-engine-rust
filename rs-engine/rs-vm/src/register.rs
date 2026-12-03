@@ -86,6 +86,33 @@ impl<K: HostKind> OpsRegistry<K> {
         }
     }
 
+    /// Installs the 377 wire namespace after all handler families have joined.
+    /// A moved opcode can occupy another handler's old slot, so detach all
+    /// displaced handlers before inserting any of them.
+    #[cfg(rev = "377")]
+    pub fn remap_377(&mut self) {
+        let mut moved = Vec::new();
+        for (old, slot) in self.table.iter_mut().enumerate() {
+            let Some(handler) = *slot else {
+                continue;
+            };
+            let old = old as u16;
+            let wire = runec::opcodes::runtime_opcode_377(old);
+            if wire == Some(old) {
+                continue;
+            }
+            *slot = None;
+            self.count -= 1;
+            if let Some(wire) = wire {
+                moved.push((wire, handler));
+            }
+        }
+        for (wire, handler) in moved {
+            assert!(!self.contains(wire), "duplicate 377 opcode {wire}");
+            self.insert(wire, handler);
+        }
+    }
+
     /// Looks up the handler registered for the given opcode.
     ///
     /// # Arguments
@@ -189,6 +216,55 @@ mod tests {
     fn get_missing_returns_none() {
         let ops = OpsRegistry::new();
         assert!(ops.get(42).is_none());
+    }
+
+    #[cfg(rev = "377")]
+    #[test]
+    fn dispatches_377_commands_even_when_their_old_slots_overlap() {
+        use crate::state::ExecutionState;
+        use rs_pack::cache::script::{Script, ScriptInfo};
+        use runec::opcodes::{COMMANDS_377, IF_OPENOVERLAY, IF_SETANIM, RETURN};
+        use std::sync::Arc;
+
+        let wire = |name| COMMANDS_377.iter().find(|row| row.0 == name).unwrap().1;
+        let mut ops = OpsRegistry::new();
+        ops.insert(IF_OPENOVERLAY, |state, _| {
+            state.push_int(123);
+            Ok(())
+        });
+        ops.insert(IF_SETANIM, |state, _| {
+            state.push_int(456);
+            Ok(())
+        });
+        ops.insert(RETURN, |state, _| {
+            state.execution = ExecutionState::Finished;
+            Ok(())
+        });
+        ops.remap_377();
+
+        let script = Arc::new(Script {
+            id: 0,
+            int_arg_count: 0,
+            string_arg_count: 0,
+            int_local_count: 0,
+            string_local_count: 0,
+            opcodes: Box::new([wire("if_openoverlay"), wire("if_setanim"), RETURN]),
+            int_operands: Box::new([0; 3]),
+            strings: Box::new([]),
+            switch_tables: Box::new([]),
+            info: ScriptInfo {
+                name: "opcode_dispatch".into(),
+                path: "".into(),
+                lookup: -1,
+                params: Box::new([]),
+                pcs: Box::new([]),
+                lines: Box::new([]),
+            },
+        });
+        let mut state = ScriptState::init(script, None, None, None);
+        crate::vm::run(&mut state, &ops, &mut ()).unwrap();
+        assert_eq!(state.pop_int(), 456);
+        assert_eq!(state.pop_int(), 123);
     }
 
     #[test]

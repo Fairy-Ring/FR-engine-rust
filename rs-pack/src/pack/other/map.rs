@@ -66,7 +66,7 @@ type PackedMapSquare = (
     MapSquareCrcs,
     MapSquareCsv,
     MapSquareCsv,
-    WorldmapBuilder,
+    Option<WorldmapBuilder>,
 );
 
 #[cfg(before_530)]
@@ -335,7 +335,10 @@ pub fn pack_maps(content_dir: &Path) -> PackedMapSquare {
         multimap.len(),
         freemap.len()
     );
-    let mut worldmap = WorldmapBuilder::new(load_csv_zones(&maps_dir.join("ignore.csv")));
+    let mut worldmap = content_dir
+        .join("worldmap")
+        .is_dir()
+        .then(|| WorldmapBuilder::new(load_csv_zones(&maps_dir.join("ignore.csv"))));
 
     if !maps_dir.exists() {
         return (mapsquares, mapcrcs, multimap, freemap, worldmap);
@@ -389,7 +392,9 @@ pub fn pack_maps(content_dir: &Path) -> PackedMapSquare {
         };
 
         let map_data = read_map(&file_bytes, &mut tiles);
-        worldmap.add_square(map_x, map_z, &tiles, &map_data);
+        if let Some(worldmap) = &mut worldmap {
+            worldmap.add_square(map_x, map_z, &tiles, &map_data);
+        }
 
         terrain_buf.clear();
         encode_tiles(&tiles, &mut terrain_buf);
@@ -411,6 +416,13 @@ pub fn pack_maps(content_dir: &Path) -> PackedMapSquare {
     (mapsquares, mapcrcs, multimap, freemap, worldmap)
 }
 
+#[cfg(rev = "377")]
+fn combined_square(stem: &str) -> bool {
+    stem.strip_prefix('m')
+        .and_then(|square| square.split_once('_'))
+        .is_some_and(|(x, z)| x.parse::<u8>().is_ok() && z.parse::<u8>().is_ok())
+}
+
 /// A server-only spawn layer, packed again only when its squares or the
 /// names they use change.
 fn pack_spawn_layer(
@@ -424,7 +436,13 @@ fn pack_spawn_layer(
     let stage = Stage::new(&format!("{label} spawns"), Vec::new());
     let sources: Vec<PathBuf> = squares(map_dirs)
         .into_iter()
-        .filter(|(stem, _)| is_kind(stem))
+        .filter(|(stem, _)| {
+            #[cfg(rev = "377")]
+            if combined_square(stem) {
+                return true;
+            }
+            is_kind(stem)
+        })
         .map(|(_, path)| path)
         .collect();
     let packed = stage.unit_with(names, 0, &sources, |names| {
@@ -532,6 +550,22 @@ fn collect(
 ) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for (stem, path) in squares(map_dirs) {
+        #[cfg(rev = "377")]
+        if combined_square(&stem) {
+            let (mx, mz) = stem[1..].split_once('_').unwrap();
+            let text = fs::read_to_string(&path)?;
+            let header = if prefix == 'n' {
+                "==== NPC ===="
+            } else {
+                "==== OBJ ===="
+            };
+            if let Some((_, section)) = text.split_once(header)
+                && let Some(binary) = encode(section.split("====").next().unwrap())
+            {
+                entries.push((mx.parse()?, mz.parse()?, binary));
+            }
+            continue;
+        }
         if !is_kind(&stem) {
             continue;
         }

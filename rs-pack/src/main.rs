@@ -54,12 +54,18 @@ enum Commands {
     },
     /// Compile text config files and build an in-memory CacheStore
     Pack {
-        /// Source directory containing config files (.npc, .hunt, etc.)
-        #[arg(short, long, default_value = rs_pack::CONTENT_DIR)]
-        source: PathBuf,
-        /// Pack directory for name-id resolution
-        #[arg(long, default_value = rs_pack::PACK_DIR)]
-        pack: PathBuf,
+        /// Source content directory (the sibling FR-content checkout)
+        #[arg(
+            short = 's',
+            long = "content-dir",
+            alias = "source",
+            env = "BUILD_SRC_DIR",
+            default_value = rs_pack::CONTENT_DIR
+        )]
+        content_dir: PathBuf,
+        /// Pack directory for name-id resolution (default: <content-dir>/pack)
+        #[arg(long)]
+        pack: Option<PathBuf>,
         /// Strict CRC verification against the original cache (`--verify false`
         /// to pack edited/custom content that intentionally differs)
         #[arg(long, action = ArgAction::Set, default_value_t = true)]
@@ -144,14 +150,15 @@ fn main() -> Result<()> {
         }
         #[cfg(before_530)]
         Commands::Pack {
-            source,
+            content_dir,
             pack,
             verify,
             members,
             cache,
         } => {
+            let pack = pack.unwrap_or_else(|| content_dir.join("pack"));
             let cache = cache.then_some(Path::new(rs_pack::PACK_CACHE_DIR));
-            let (store, scripts) = rs_pack::pack_all(&source, &pack, cache, verify, members)?;
+            let (store, scripts) = rs_pack::pack_all(&content_dir, &pack, cache, verify, members)?;
             tracing::debug!(
                 "CacheStore: {} packs, {} jingles, {} maps, {} songs, {} objs, {} invs, {} varps, {} scripts",
                 store.jags.len(),
@@ -166,14 +173,15 @@ fn main() -> Result<()> {
         }
         #[cfg(since_530)]
         Commands::Pack {
-            source,
+            content_dir,
             pack,
             verify,
             members,
             cache,
         } => {
+            let pack = pack.unwrap_or_else(|| content_dir.join("pack"));
             let cache = cache.then_some(Path::new(rs_pack::PACK_CACHE_DIR));
-            let result = rs_pack::pack_all(&source, &pack, cache, verify, members)?;
+            let result = rs_pack::pack_all(&content_dir, &pack, cache, verify, members)?;
             tracing::info!(
                 "JS5 cache packed in memory: {} npcs, {} objs, {} locs, {} seqs, {} enums, {} structs, {} invs, {} varpbits",
                 result.store.npcs.count(),
@@ -187,7 +195,7 @@ fn main() -> Result<()> {
             );
             #[cfg(since_647)]
             {
-                let lobby = LobbyAssets::load(&source, &pack, cache, verify)?;
+                let lobby = LobbyAssets::load(&content_dir, &pack, cache, verify)?;
                 tracing::info!("Lobby packed in memory: {} scripts", lobby.scripts.count());
             }
         }

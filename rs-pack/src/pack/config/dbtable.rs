@@ -3,7 +3,7 @@ use super::client_table;
 use super::config_entry;
 use super::param::resolve_typed_value;
 use crate::pack::pack::{FileCache, parse_config_sections_cached};
-use crate::pack::pack_registry::{PackFile, PackRegistry, PackedFile};
+use crate::pack::pack_registry::{PackRegistry, PackedFile};
 use crate::pack::packed_data::PackedData;
 use crate::pack::util::parse_csv_values;
 use crate::types::ScriptVarType;
@@ -27,7 +27,7 @@ pub fn pack_dbtables(
     registry: &PackRegistry,
     constants: &HashMap<String, String>,
 ) -> Result<PackedFile> {
-    let pack = PackFile::load(&registry.pack_dir().join("dbtable.pack"))?;
+    let pack = &registry.dbtable;
     let configs = parse_config_sections_cached(file_cache, "dbtable", constants)?;
 
     let mut server = PackedData::new(pack.max);
@@ -35,7 +35,7 @@ pub fn pack_dbtables(
     for id in 0..pack.max {
         server.start_entry();
 
-        let Some((debugname, props)) = config_entry("dbtable", &pack, &configs, id) else {
+        let Some((debugname, props)) = config_entry("dbtable", pack, &configs, id) else {
             server.finish_entry();
             continue;
         };
@@ -112,7 +112,7 @@ pub fn pack_dbtables(
     let client = None;
 
     #[cfg(since_647)]
-    let client = Some(client_table(file_cache, "dbtable", &pack, constants)?);
+    let client = Some(client_table(file_cache, "dbtable", pack, constants)?);
 
     Ok(PackedFile { server, client })
 }
@@ -129,6 +129,8 @@ pub(super) fn parse_column_def(value: &str) -> ColumnDef {
             "REQUIRED" => props |= PROP_REQUIRED,
             "LIST" => props |= PROP_LIST,
             "CLIENTSIDE" => props |= PROP_CLIENTSIDE,
+            #[cfg(rev = "377")]
+            "INDEX" | "OPTIONAL" => {}
             _ => {
                 types.push(ScriptVarType::from_type_name(part) as u8);
             }

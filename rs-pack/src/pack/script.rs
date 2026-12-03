@@ -3,10 +3,16 @@ use crate::pack::incremental::lobby_files_under;
 use crate::pack::incremental::{
     Cached, LOBBY_COMMANDS, Registry, Stage, bundle, dir_key, game_files_under, unbundle,
 };
+#[cfg(rev = "377")]
+use crate::pack::pack::FileCache;
 use crate::pack::pack_dir::PrivatePack;
+#[cfg(rev = "377")]
+use crate::pack::pack_registry::{GENERATED_377, PackRegistry};
 use anyhow::Result;
 use runec::ScriptIds;
 use std::collections::HashMap;
+#[cfg(rev = "377")]
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -122,8 +128,16 @@ fn compile_with(
     let ids = lock(id_maps).entry(project).or_default().clone();
     let mut ids = lock(&ids);
     let registry = ScriptRegistry(Mutex::new(ids.clone()));
+    #[cfg(rev = "377")]
+    let private = PrivatePack::copy_selected(pack, |name| {
+        !matches!(name.file_stem().and_then(|stem| stem.to_str()), Some(kind) if
+            kind == "command" || kind == "varpbit" || GENERATED_377.contains(&kind))
+    })?;
+    #[cfg(not(rev = "377"))]
     let private = PrivatePack::copy(pack)?;
     let scripts = source.join("scripts");
+    #[cfg(rev = "377")]
+    stage_377_symbols(&scripts, pack, private.path())?;
     let stage = Stage::new(
         name,
         vec![("pack".to_owned(), dir_key(private.path(), skip))],
@@ -147,4 +161,51 @@ fn compile_with(
     stage.finish(Vec::new());
     debug!("Compiled {name} in {:.2}s", start.elapsed().as_secs_f64());
     Ok((compiled.dat, compiled.idx))
+}
+
+#[cfg(rev = "377")]
+fn stage_377_symbols(scripts: &Path, source_pack: &Path, private_pack: &Path) -> Result<()> {
+    use anyhow::Context;
+    use runec::opcodes::{COMMANDS_377_HEADER, opcode_377};
+
+    let config_files = FileCache::new(scripts);
+    let registry = PackRegistry::load_for_configs(source_pack, &config_files)?;
+    for (kind, file) in registry
+        .generated()
+        .chain(std::iter::once(("varpbit", &registry.varpbit)))
+    {
+        let mut packed = String::new();
+        for id in 0..file.max {
+            if let Some(name) = file.get_by_id(id) {
+                writeln!(packed, "{id}={name}").unwrap();
+            }
+        }
+        fs::write(private_pack.join(format!("{kind}.pack")), packed)?;
+    }
+
+    let mut commands = format!("{COMMANDS_377_HEADER}\n");
+    if let Some(engine_path) = runec::sources::engine_file(scripts, runec::sources::Scope::Rune)? {
+        let engine = fs::read_to_string(&engine_path)
+            .with_context(|| format!("reading {}", engine_path.display()))?;
+        for (index, line) in engine.lines().enumerate() {
+            let Some((name, _)) = line
+                .trim()
+                .strip_prefix("[command,")
+                .and_then(|line| line.split_once(']'))
+            else {
+                continue;
+            };
+            let name = name.trim();
+            let opcode = opcode_377(name).with_context(|| {
+                format!(
+                    "{}:{}: no 377 opcode for {name}",
+                    engine_path.display(),
+                    index + 1
+                )
+            })?;
+            writeln!(commands, "{opcode}={name}").unwrap();
+        }
+    }
+    fs::write(private_pack.join("command.pack"), commands)?;
+    Ok(())
 }
