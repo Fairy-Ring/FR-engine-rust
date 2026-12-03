@@ -5,7 +5,6 @@ use crate::handlers::ClientGameHandler;
 #[cfg(before_647)]
 use crate::handlers::op_common::action_target;
 use crate::handlers::op_common::{held_component_ok, require_held, spell_component_ok};
-use crate::watch::{Target, Using};
 #[cfg(before_647)]
 use rs_protocol::network::game::client::opheldt::OpHeldT;
 use rs_ver::TypeId;
@@ -44,7 +43,6 @@ pub(super) fn handle(
     target: u16,
     active: &mut ActivePlayer,
 ) -> Result<(), ScriptError> {
-    active.watch_use(Using::Spell(spell), Target::Item(obj));
     if active.player.state.delayed {
         return Ok(());
     }

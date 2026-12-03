@@ -145,7 +145,7 @@ pub mod obj_reveal;
 pub mod p_countdialog;
 pub mod player_info;
 pub mod rebuild_normal;
-#[cfg(since_530)]
+#[cfg(since_377)]
 pub mod rebuild_region;
 #[cfg(since_530)]
 pub mod reflection_checker;
@@ -230,8 +230,6 @@ pub mod vorbis_sound;
 pub mod vorbis_speech_sound;
 #[cfg(since_647)]
 pub mod vorbis_speech_stop;
-#[cfg(since_647)]
-pub mod worldlist_fetch_reply;
 
 pub use crate::network::game::server_prot_message::ServerProtMessage;
 

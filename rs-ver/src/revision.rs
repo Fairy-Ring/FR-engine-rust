@@ -1,21 +1,39 @@
 use std::env;
 
-// CI and release read this list from one line with sed.
+/// The only client/cache revision this engine builds.
 #[rustfmt::skip]
-pub const REVS: &[&str] = &["225", "244", "245.2", "254", "274", "289", "530", "647", "742"];
+pub const REVS: &[&str] = &["377"];
+
+/// Revision gates the classic codebase uses. Milestone 1 replaces the
+/// borrowed 289 protocol tables with 377 ones; until then these flags let the
+/// classic 289-based engine compile while 530/647/742 code stays excluded.
+const SINCE: &[&str] = &["244", "245_2", "254", "274", "289", "377"];
+const BEFORE: &[&str] = &["530", "647", "742"];
+
+/// Every historical revision name accepted by `cfg(rev = "...")` checks.
+/// Only [`REVS`] is buildable; the other values exist so the inactive
+/// protocol arms stay warning-free while Milestone 1 is in progress.
+const KNOWN_REVS: &[&str] = &[
+    "225", "244", "245.2", "254", "274", "289", "377", "530", "647", "742",
+];
+
+/// Every historical gate name, declared so inactive arms do not trip
+/// `unexpected_cfgs`.
+const KNOWN: &[&str] = &[
+    "244", "245_2", "254", "274", "289", "377", "530", "647", "742",
+];
 
 pub fn compile_target_revision() {
     assert!(!REVS.is_empty(), "REVS must list at least one revision");
     println!("cargo::rerun-if-env-changed=REV");
 
-    let values = REVS
+    let values = KNOWN_REVS
         .iter()
         .map(|r| format!("\"{r}\""))
         .collect::<Vec<_>>()
         .join(", ");
     println!("cargo::rustc-check-cfg=cfg(rev, values({values}))");
-    for &r in &REVS[1..] {
-        let id = since_ident(r);
+    for id in KNOWN {
         println!("cargo::rustc-check-cfg=cfg(since_{id})");
         println!("cargo::rustc-check-cfg=cfg(before_{id})");
     }
@@ -29,25 +47,21 @@ pub fn compile_target_revision() {
             );
             s
         }
-        Err(_) => REVS.last().unwrap().to_string(),
+        Err(_) => REVS[0].to_string(),
     };
+    assert_eq!(active, "377");
 
-    let active_idx = REVS
-        .iter()
-        .position(|&r| r == active.as_str())
-        .expect("active revision is listed in REVS");
-
-    println!("cargo::rustc-cfg=rev=\"{active}\"");
-    for (i, &r) in REVS.iter().enumerate().skip(1) {
-        if active_idx >= i {
-            println!("cargo::rustc-cfg=since_{}", since_ident(r));
-        } else {
-            println!("cargo::rustc-cfg=before_{}", since_ident(r));
-        }
+    println!("cargo::rustc-cfg=rev=\"377\"");
+    for id in SINCE {
+        println!("cargo::rustc-cfg=since_{id}");
+    }
+    for id in BEFORE {
+        println!("cargo::rustc-cfg=before_{id}");
     }
 }
 
 /// Maps a revision string to a valid cfg-identifier suffix (`"245.2"` -> `245_2`).
+#[allow(dead_code)]
 fn since_ident(rev: &str) -> String {
     rev.replace('.', "_")
 }

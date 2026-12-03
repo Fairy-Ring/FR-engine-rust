@@ -4,24 +4,18 @@ use crate::clients::client_ether::EtherOutbound;
 use crate::clients::client_game::{ClientHandle, MAX_UNSENT, cipher_opcode};
 use crate::core::{Engine, OtherPlayers, engine, engine_mut};
 use crate::counters::{self, AutoBan, COUNTERS};
+use crate::db_types::{ChatLog, LogBatch, SessionLog, WealthEvent};
 use crate::handlers::ClientGameHandler;
 #[cfg(since_530)]
 use crate::handlers::reflection_check_reply::ReflectionChecks;
 use crate::pathfinding::PendingPath;
-use crate::phases::logout::TIMEOUT_NO_RESPONSE;
 use crate::phases::shared::EntityId;
-#[cfg(since_530)]
-use crate::region::{REGION_X, template_square};
+#[cfg(since_377)]
+use crate::region::REGION_X;
 #[cfg(since_647)]
 use crate::social::{self, Social, SocialClient};
-#[cfg(before_274)]
-use crate::watch::TRACKING_TICKS;
-use crate::watch::menu::InvOp;
-use crate::watch::schedule::End;
-use crate::watch::{MapBase, Op, Target, Using, Watch, menu};
 use mem::take;
 use rs_cam::CamKind;
-use rs_db::{ChatLog, LogBatch, SessionLog, WealthEvent};
 use rs_entity::player::*;
 use rs_entity::{EntityLifeTime, Player};
 use rs_grid::{CoordGrid, ZoneCoordGrid};
@@ -31,8 +25,6 @@ use rs_info::PlayerRenderer;
 use rs_inv::Inventory;
 use rs_io::Packet;
 use rs_pack::cache::inv::InvScope;
-#[cfg(since_530)]
-use rs_pack::cache::map::XteaKeyStore;
 #[cfg(since_254)]
 use rs_pack::cache::varpbit::VarpBitType;
 use rs_pack::cache::{ScriptVarType, VarValue};
@@ -40,9 +32,7 @@ use rs_pack::cache::{ScriptVarType, VarValue};
 use rs_pack::types::MultiVar;
 use rs_pack::types::{Font, PlayerStat};
 use rs_protocol::network::game::MAX_PACKET_SIZE;
-#[cfg(before_647)]
-use rs_protocol::network::game::client::move_minimapclick::MinimapTrailer;
-use rs_protocol::network::game::client::{ClientProtMessage, unpack_coord};
+use rs_protocol::network::game::client::ClientProtMessage;
 #[cfg(since_742)]
 use rs_protocol::network::game::client_prot::AffinedClansettingsAddBannedFromChannel;
 #[cfg(before_530)]
@@ -200,7 +190,7 @@ use rs_protocol::network::game::client_prot::{
 #[cfg(since_647)]
 use rs_protocol::network::game::client_prot::{
     ClanchannelKickUser, ClickWorldMap, CreateCheckName, EventKeyboard, OpPlayer9, OpPlayer10,
-    ResumePClanforumqfcDialog, ResumePHslDialog, VideoEnd, WorldlistFetch,
+    ResumePClanforumqfcDialog, ResumePHslDialog, VideoEnd,
 };
 #[cfg(since_530)]
 use rs_protocol::network::game::client_prot::{
@@ -307,7 +297,7 @@ use rs_protocol::network::game::server::p_countdialog::PCountDialog;
 use rs_protocol::network::game::server::player_info::PlayerInfo;
 #[cfg(any(rev = "225", since_244))]
 use rs_protocol::network::game::server::rebuild_normal::RebuildNormal;
-#[cfg(since_530)]
+#[cfg(since_377)]
 use rs_protocol::network::game::server::rebuild_region::RebuildRegion;
 #[cfg(before_647)]
 use rs_protocol::network::game::server::reset_anims::ResetAnims;
@@ -423,7 +413,6 @@ pub struct ActivePlayer {
     pub ignores: Vec<i64>,
     #[cfg(since_647)]
     pub social: Social,
-    pub watch: Box<Watch>,
     pub(crate) capture: Option<Vec<Vec<u8>>>,
     pub(crate) pending_path: Option<PendingPath>,
     #[cfg(since_530)]
@@ -571,7 +560,6 @@ impl ActivePlayer {
             ignores: Vec::new(),
             #[cfg(since_647)]
             social: Social::default(),
-            watch: Box::default(),
             capture: None,
             pending_path: None,
             #[cfg(since_530)]
@@ -646,8 +634,6 @@ impl ActivePlayer {
             return;
         }
         self.buffered_starts.push(start as u32);
-        let rest = &self.buffered.data[start + 1..self.buffered.pos];
-        self.watch.remember(M::PROT as u8, M::FRAME as usize, rest);
     }
 
     /// Flushes all queued buffered packets to the network outbox, with the
@@ -663,8 +649,6 @@ impl ActivePlayer {
     /// **Called by:** [`encode`](Self::encode)
     fn write_buffered(&mut self) {
         let handle = &mut self.handle;
-        let clock = engine().clock;
-        let watched = cfg!(before_274) || self.watch.recording();
         let end = self.buffered.pos;
         let data = &mut self.buffered.data;
         for (i, &start) in self.buffered_starts.iter().enumerate() {
@@ -673,10 +657,6 @@ impl ActivePlayer {
                 .buffered_starts
                 .get(i + 1)
                 .map_or(end, |&next| next as usize);
-            if watched {
-                self.watch
-                    .server(clock, data[start], &data[start + 1..next]);
-            }
             cipher_opcode(&mut handle.isaac_encode, &mut data[start..next]);
         }
         if end > 0 {
@@ -710,9 +690,6 @@ impl ActivePlayer {
         if !handle.write(message) {
             return;
         }
-        let rest = &handle.write_queue.data[1..handle.write_queue.pos];
-        self.watch.server(engine().clock, M::PROT as u8, rest);
-        self.watch.remember(M::PROT as u8, M::FRAME as usize, rest);
         if !engine().gather_output {
             handle.flush();
         }
@@ -869,13 +846,11 @@ impl ActivePlayer {
             self.write(EnableTracking);
         }
 
-        self.watch_acting_on();
         self.write_buffered();
         if self.handle.backlogged() {
             warn!("Over {MAX_UNSENT} bytes left unwritten, closing the connection");
             self.disconnect();
         }
-        self.watch.end_tick(engine().clock);
     }
 
     pub fn cam_moveto(&mut self, x: u8, z: u8, height: u16, rate: u8, rate2: u8) {
@@ -1774,7 +1749,6 @@ impl ActivePlayer {
     /// # Side Effects
     /// * Sets `player.logout_sent = true`.
     pub fn logout(&mut self) {
-        self.watch_end();
         self.player.logout_sent = true;
         // The player's own Exit to Login: past the lobby. Every other logout is the client's
         // to place (the lobby when it came from it).
@@ -1784,28 +1758,6 @@ impl ActivePlayer {
             return;
         }
         self.write(Logout);
-    }
-
-    /// Notes how the session is ending, for how fast the player comes back.
-    fn watch_end(&mut self) {
-        let engine = engine();
-        let ms = self.watch.ms();
-        let silent = engine.clock.saturating_sub(self.player.last_response) >= TIMEOUT_NO_RESPONSE;
-        let (end, at) = if engine.is_shutdown() {
-            (End::Reboot, ms)
-        } else if let Some(lost) = self.player.disconnected_at {
-            let since = engine.clock.saturating_sub(lost) * 600;
-            (End::Disconnect, ms.saturating_sub(since))
-        } else if silent {
-            (End::Disconnect, ms)
-        } else if self.player.logout_idle_requested {
-            (End::Idle, ms)
-        } else if self.player.logout_requested {
-            (End::Logout, ms)
-        } else {
-            (End::Kick, ms)
-        };
-        self.watch.anticheat.ended(end, at);
     }
 
     /// Whether the player is muted, and so may not public or private chat.
@@ -1818,7 +1770,6 @@ impl ActivePlayer {
     /// the logout save, so logging straight back in is refused.
     pub fn auto_ban(&mut self, trigger: AutoBan) {
         counters::add(&COUNTERS.auto_bans[trigger as usize], 1);
-        self.watch.anticheat.auto_banned = Some(counters::AUTO_BAN_TRIGGERS[trigger as usize]);
         if let Some(tx) = &engine().db_tx {
             let _ = tx.send(DbRequest::Ban {
                 user37: self.player.uid.username37(),
@@ -1834,251 +1785,6 @@ impl ActivePlayer {
     fn disconnect(&mut self) {
         self.handle.close();
         self.player.disconnected_at.get_or_insert(engine().clock);
-    }
-
-    /// Records a menu action the player chose, for the anti-cheat checks and
-    /// the replay's timeline.
-    pub fn watch_op(&mut self, op: Op) {
-        if !self.watch.checking() {
-            return;
-        }
-        let clock = engine().clock;
-        let base = self.map_base();
-        self.watch.op(op, clock, base);
-        let on = match op {
-            Op::Npc { nid, .. } => Some(Target::Npc(nid)),
-            Op::Player { pid, .. } => Some(Target::Player(pid)),
-            Op::Loc { id, x, z, .. } => Some(Target::Loc { id, x, z }),
-            Op::Obj { id, x, z, .. } => Some(Target::Obj { id, x, z }),
-            _ => None,
-        };
-        if let Some(on) = on {
-            self.watch
-                .anticheat
-                .target(on, &self.player.build_area, clock);
-        }
-        let menu = self.needs_menu(op) && !self.one_mouse_button();
-        if menu {
-            let ms = self.watch.ms();
-            self.watch.anticheat.menu_op(ms);
-        }
-        self.watch_behaviour(op, on, menu);
-        if !self.watch.recording() {
-            return;
-        }
-        let mut note = self.watch.note_buf();
-        self.op_note(op, &mut note);
-        self.watch.note_string(clock, note);
-    }
-
-    /// Feeds an action to the checks on how the player behaves over time:
-    /// how fast they react, how much they repeat themselves, where in its
-    /// slot they click an obj.
-    fn watch_behaviour(&mut self, op: Op, on: Option<Target>, menu: bool) {
-        let ms = self.watch.packet_ms();
-        let appeared = match op {
-            Op::Obj { id, x, z, .. } => {
-                let at = CoordGrid::new(x, self.player.pathing.coord.y(), z);
-                engine()
-                    .obj_appeared
-                    .get(&(at, id))
-                    .map(|&when| self.watch.ms_at(when))
-            }
-            _ => None,
-        };
-        let slot = match op {
-            Op::Held { slot, com, .. } | Op::InvButton { slot, com, .. } => {
-                self.slot_on_screen(com, slot)
-            }
-            _ => None,
-        };
-        let anticheat = &mut self.watch.anticheat;
-        anticheat.acted(ms, appeared);
-        anticheat.acting_on = on.filter(|t| matches!(t, Target::Loc { .. } | Target::Npc(_)));
-        match op {
-            Op::Npc { op, nid } => anticheat.repeat(("npc", op, nid)),
-            Op::Loc { op, id, x, z } => anticheat.repeat(("loc", op, id, x, z)),
-            Op::Obj { op, id, x, z } => anticheat.repeat(("obj", op, id, x, z)),
-            Op::Player { op, .. } => anticheat.repeat(("player", op)),
-            Op::Held { op, obj, slot, com } => anticheat.repeat(("held", op, obj, slot, com)),
-            Op::InvButton { op, obj, slot, com } => {
-                anticheat.repeat(("button", op, obj, slot, com))
-            }
-            Op::Other => {}
-        }
-        if let Some(slot) = slot {
-            anticheat.slot_action(ms, slot, menu);
-        }
-    }
-
-    /// Where on the client's screen an inventory's `slot` is drawn (its top
-    /// left), from where the interface it's in is open. `None` in a layer
-    /// that scrolls (the bank), whose slots move with it.
-    fn slot_on_screen(&self, com: ComId, slot: u16) -> Option<(i16, i16)> {
-        // Where the client draws its main, chat and side areas.
-        #[cfg(rev = "225")]
-        const AREAS: [(i16, i16); 3] = [(8, 11), (22, 375), (562, 231)];
-        #[cfg(since_244)]
-        const AREAS: [(i16, i16); 3] = [(4, 4), (17, 357), (553, 205)];
-        let interfaces = engine().interfaces();
-        let inv = interfaces.get_by_id(com).filter(|i| !i.scrolls)?;
-        let (x, y) = inv.slot_at(slot)?;
-        let root = u16::try_from(inv.root_layer).ok();
-        let (left, top) = if root.is_some() && root == self.player.modal_main {
-            AREAS[0]
-        } else if root.is_some() && root == self.player.modal_chat {
-            AREAS[1]
-        } else {
-            AREAS[2]
-        };
-        Some((left + x, top + y))
-    }
-
-    /// At the end of each tick: whether the loc or NPC the player last acted
-    /// on went (a rock ran out, a tree fell, an NPC died), for how fast they
-    /// react to it.
-    fn watch_acting_on(&mut self) {
-        let Some(on) = self.watch.anticheat.acting_on else {
-            return;
-        };
-        let engine = engine();
-        let here = match on {
-            Target::Loc { id, x, z } => engine
-                .zones
-                .loc_at(x, self.player.pathing.coord.y(), z, id)
-                .is_some(),
-            Target::Npc(nid) => engine.get_npc(nid).is_some_and(|n| n.npc.active),
-            _ => true,
-        };
-        if !here {
-            let ms = self.watch.ms();
-            self.watch.anticheat.gone(ms);
-        }
-    }
-
-    /// Whether `op` is an option a left click doesn't pick, so the client had
-    /// to open its menu for it (see [`menu`]). Objs a free world shows as
-    /// members' and banknotes are passed over.
-    fn needs_menu(&self, op: Op) -> bool {
-        let engine = engine();
-        let obj = |id: TypeId| {
-            engine
-                .objs()
-                .get_by_id(id)
-                .filter(|t| (engine.members || !t.members) && t.certtemplate.is_none())
-        };
-        let inv_top = |com: ComId, id: TypeId| {
-            let interface = engine.interfaces().get_by_id(com)?;
-            let obj = obj(id)?;
-            Some(menu::inv_top(
-                interface.iop.as_deref(),
-                interface.operable,
-                interface.usable,
-                obj.iop.as_deref(),
-            ))
-        };
-        match op {
-            Op::Npc { op, nid } => engine
-                .get_npc(nid)
-                .and_then(|n| self.shown_npc(n.npc.uid.id()))
-                .and_then(|id| engine.npcs().get_by_id(id))
-                .is_some_and(|t| {
-                    let level = t.vislevel.map_or(-1, i32::from);
-                    !menu::npc(t.op.as_deref(), op, level, self.player.combat_level.into())
-                }),
-            // The web client doesn't turn locs into others (from 289), so
-            // what it offers on one that turns isn't judged.
-            Op::Loc { op, id, .. } => self
-                .shown_loc(id)
-                .filter(|&shown| shown == id || !self.watch.anticheat.device.web)
-                .and_then(|id| engine.locs().get_by_id(id))
-                .is_some_and(|t| !menu::loc(t.op.as_deref(), op)),
-            Op::Obj { op, id, .. } => {
-                obj(id).is_some_and(|t| !menu::ground_obj(t.op.as_deref(), op))
-            }
-            Op::Held { op, obj, com, .. } => {
-                inv_top(com, obj).is_some_and(|top| top != InvOp::Obj(usize::from(op) - 1))
-            }
-            Op::InvButton { op, obj, com, .. } => {
-                inv_top(com, obj).is_some_and(|top| top != InvOp::Interface(usize::from(op) - 1))
-            }
-            Op::Player { .. } | Op::Other => false,
-        }
-    }
-
-    /// Whether the player set the game to one mouse button: a left click
-    /// then opens the menu.
-    fn one_mouse_button(&self) -> bool {
-        engine()
-            .varps()
-            .get_by_debugname("option_mouse")
-            .is_some_and(|varp| self.player.vars.get(varp.id.g2()).as_int() == 1)
-    }
-
-    /// Notes something the player did for the replay's timeline.
-    pub fn watch_note(&mut self, note: &str) {
-        self.watch.note(engine().clock, note);
-    }
-
-    /// Records a "use" or spell action, e.g. "Use Bones on Altar".
-    pub fn watch_use(&mut self, with: Using, on: Target) {
-        if !self.watch.checking() {
-            return;
-        }
-        self.watch_op(Op::Other);
-        self.watch.anticheat.repeat(("use", with, on));
-        self.watch
-            .anticheat
-            .target(on, &self.player.build_area, engine().clock);
-        if !self.watch.recording() {
-            return;
-        }
-        let engine = engine();
-        let obj = |id: TypeId| {
-            engine
-                .objs()
-                .get_by_id(id)
-                .and_then(|t| t.name.as_deref())
-                .unwrap_or("?")
-        };
-        let (verb, with) = match with {
-            Using::Item(id) => ("Use", Cow::Borrowed(obj(id))),
-            Using::Spell(com) => ("Cast", self.component_name(com)),
-        };
-        let on = match on {
-            Target::Npc(nid) => Cow::Borrowed(
-                engine
-                    .get_npc(nid)
-                    .and_then(|n| engine.npcs().get_by_id(n.npc.uid.id()))
-                    .and_then(|t| t.name.as_deref())
-                    .unwrap_or("?"),
-            ),
-            Target::Loc { id, .. } => Cow::Borrowed(
-                engine
-                    .locs()
-                    .get_by_id(id)
-                    .and_then(|t| t.name.as_deref())
-                    .unwrap_or("?"),
-            ),
-            Target::Obj { id, .. } | Target::Item(id) => Cow::Borrowed(obj(id)),
-            Target::Player(pid) => engine
-                .get_player(pid)
-                .map_or(Cow::Borrowed("?"), |p| Cow::Owned(p.uid().username())),
-            Target::Coord { x, z } => Cow::Owned(format!("the tile at {x}, {z}")),
-        };
-        self.watch
-            .note_fmt(engine.clock, format_args!("{verb} {with} on {on}"));
-    }
-
-    /// Records a click on interface component `com`.
-    pub fn watch_button(&mut self, com: ComId) {
-        self.watch_op(Op::Other);
-        if !self.watch.recording() {
-            return;
-        }
-        let name = self.component_name(com);
-        self.watch
-            .note_fmt(engine().clock, format_args!("Click {name}"));
     }
 
     /// The loc `id` shows as to this player: from 289 a loc can turn into
@@ -2130,42 +1836,6 @@ impl ActivePlayer {
         Some(id)
     }
 
-    fn map_base(&self) -> MapBase {
-        let origin = self.player.build_area.origin;
-        MapBase {
-            x: CoordGrid::zone_origin(origin.x()),
-            z: CoordGrid::zone_origin(origin.z()),
-        }
-    }
-
-    /// A minimap click, for the anti-cheat to check what the client sent
-    /// with it against the path and where the world has the player.
-    #[cfg(before_647)]
-    pub fn watch_minimap(&mut self, path: &[u32], trailer: &MinimapTrailer) {
-        let base = self.map_base();
-        let at = self.player.pathing.coord;
-        self.watch
-            .anticheat
-            .minimap(path, trailer, base, (at.x(), at.z()));
-    }
-
-    pub fn watch_walk(&mut self, path: &[u32], minimap: bool) {
-        if let Some(&to) = path.last() {
-            let (x, z) = unpack_coord(to);
-            self.watch.anticheat.walked(x, z);
-        }
-        self.watch_op(Op::Other);
-        if !self.watch.recording() {
-            return;
-        }
-        if let Some(&to) = path.last() {
-            let (x, z) = unpack_coord(to);
-            let on = if minimap { " (minimap)" } else { "" };
-            self.watch
-                .note_fmt(engine().clock, format_args!("Walk to {x}, {z}{on}"));
-        }
-    }
-
     /// An interface component's name, e.g. `magic:wind_strike`.
     pub(crate) fn component_name(&self, com: ComId) -> Cow<'static, str> {
         #[cfg(before_530)]
@@ -2177,90 +1847,6 @@ impl ActivePlayer {
         #[cfg(since_530)]
         let name = engine().layout.component_name(com);
         name
-    }
-
-    /// Writes how the player saw `op` in their menu, e.g. "Attack Goblin",
-    /// to `out`. Nothing for [`Op::Other`].
-    fn op_note(&self, op: Op, out: &mut String) {
-        let engine = engine();
-        fn named(
-            out: &mut String,
-            ops: Option<&[Option<Box<str>>]>,
-            op: u8,
-            name: Option<&str>,
-            kind: &str,
-        ) {
-            match ops.and_then(|ops| ops.get(usize::from(op).checked_sub(1)?)?.as_deref()) {
-                Some(verb) => out.push_str(verb),
-                None => _ = write!(out, "{kind} op {op}"),
-            }
-            out.push(' ');
-            out.push_str(name.unwrap_or("?"));
-        }
-        match op {
-            Op::Npc { op, nid } => {
-                let ty = engine
-                    .get_npc(nid)
-                    .and_then(|n| engine.npcs().get_by_id(n.npc.uid.id()));
-                named(
-                    out,
-                    ty.and_then(|t| t.op.as_deref()),
-                    op,
-                    ty.and_then(|t| t.name.as_deref()),
-                    "Npc",
-                );
-            }
-            Op::Loc { op, id, x, z } => {
-                let ty = self
-                    .shown_loc(id)
-                    .and_then(|id| engine.locs().get_by_id(id));
-                named(
-                    out,
-                    ty.and_then(|t| t.op.as_deref()),
-                    op,
-                    ty.and_then(|t| t.name.as_deref()),
-                    "Loc",
-                );
-                _ = write!(out, " at {x}, {z}");
-            }
-            Op::Obj { op, id, x, z } => {
-                let ty = engine.objs().get_by_id(id);
-                named(
-                    out,
-                    ty.and_then(|t| t.op.as_deref()),
-                    op,
-                    ty.and_then(|t| t.name.as_deref()),
-                    "Obj",
-                );
-                _ = write!(out, " at {x}, {z}");
-            }
-            Op::Player { op, pid } => {
-                let name = engine.get_player(pid).map(|p| p.uid().username());
-                _ = write!(out, "Player op {op} on {}", name.as_deref().unwrap_or("?"));
-            }
-            Op::Held { op, obj, .. } => {
-                let ty = engine.objs().get_by_id(obj);
-                named(
-                    out,
-                    ty.and_then(|t| t.iop.as_deref()),
-                    op,
-                    ty.and_then(|t| t.name.as_deref()),
-                    "Item",
-                );
-            }
-            // A shop's or bank's own options, named by the interface.
-            Op::InvButton { op, obj, com, .. } => named(
-                out,
-                engine
-                    .interfaces()
-                    .get_by_id(com)
-                    .and_then(|i| i.iop.as_deref()),
-                op,
-                engine.objs().get_by_id(obj).and_then(|t| t.name.as_deref()),
-                "Button",
-            ),
-            Op::Other => {}
-        }
     }
 
     /// This tick's [`LogBatch`], sent with [`DbRequest::Logs`], and where the
@@ -2641,8 +2227,7 @@ impl ActivePlayer {
         let opcode = prot.wrapping_add(handle.isaac_encode.take_next_value() as u8);
         let rest = handle.gather_varshort(opcode, parts);
         let engine = engine();
-        self.watch.server(engine.clock, prot, rest);
-        self.watch.remember(prot, 2, rest);
+        let _ = rest;
         if !engine.gather_output {
             self.handle.flush();
         }
@@ -2702,11 +2287,9 @@ impl ActivePlayer {
                 pathing.last_coord
             }
         };
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         let dynamic = coord.x() >= REGION_X;
         self.player.build_area.rebuild_normal(&coord);
-        let base = self.map_base();
-        self.watch.anticheat.rebuilt(base, engine().clock);
         let zone_x = coord.zone_x();
         let zone_z = coord.zone_z();
         #[cfg(rev = "225")]
@@ -2733,11 +2316,9 @@ impl ActivePlayer {
         }
         #[cfg(all(since_244, before_530))]
         self.write(RebuildNormal { zone_x, zone_z });
-        // From 530 the rebuild carries the XTEA key blocks for every
-        // mapsquare covering the build area; 647 adds the PlayerInfo init
-        // bit-stream on the first login (self position + 18-bit packed
-        // regions per slot).
-        #[cfg(since_530)]
+        // Revision 377 copies static zones into region space. The client
+        // rebuilds from the templates; there are no XTEA key blocks.
+        #[cfg(since_377)]
         {
             self.player.build_area.rebuild = false;
             if dynamic != self.player.build_area.dynamic {
@@ -2746,94 +2327,34 @@ impl ActivePlayer {
             }
             if dynamic {
                 self.rebuild_region(zone_x, zone_z, coord);
-                return;
-            }
-            let xtea_keys = XteaKeyStore::global()
-                .map(|s| s.snapshot_build_area(coord.x(), coord.z()))
-                .unwrap_or_default();
-            #[cfg(all(since_530, before_647))]
-            self.write(RebuildNormal {
-                player_x: coord.x(),
-                player_z: coord.z(),
-                player_plane: coord.y(),
-                xtea_keys,
-            });
-            #[cfg(since_647)]
-            {
-                let first_login = self.player.pending_login;
-                let player_regions = if first_login {
-                    engine().player_renderer.regions().to_vec()
-                } else {
-                    Vec::new()
-                };
-                self.write(RebuildNormal {
-                    self_index: self.player.uid.pid(),
-                    player_x: coord.x(),
-                    player_z: coord.z(),
-                    player_plane: coord.y(),
-                    login: first_login,
-                    player_regions,
-                    xtea_keys,
-                });
-                if first_login {
-                    self.player.pending_login = false;
-                }
             }
         }
     }
 
     /// Sends the zones copied onto the 13x13 zones around `zone_x`, `zone_z`,
-    /// on every level, with the XTEA keys of the mapsquares they come from in
-    /// the order the client first meets them. A rebuild between this and
-    /// REBUILD_NORMAL empties the client's npc list.
-    #[cfg(since_530)]
+    /// on every level, as a revision-377 dynamic-region rebuild. A rebuild
+    /// between this and REBUILD_NORMAL empties the client's npc list.
+    #[cfg(since_377)]
     fn rebuild_region(&mut self, zone_x: u16, zone_z: u16, coord: CoordGrid) {
         let regions = &engine().regions;
         let mut templates = Vec::with_capacity((13 * 13) << 2);
-        let mut squares: Vec<(u16, u16)> = Vec::new();
         for level in 0..4 {
             for x in zone_x - 6..=zone_x + 6 {
                 for z in zone_z - 6..=zone_z + 6 {
-                    let template = regions.template_at(x, level, z);
-                    if let Some(square) = template.map(template_square)
-                        && !squares.contains(&square)
-                    {
-                        squares.push(square);
-                    }
-                    templates.push(template);
+                    templates.push(regions.template_at(x, level, z));
                 }
             }
         }
-        let xtea_keys = XteaKeyStore::global()
-            .map(|store| {
-                squares
-                    .iter()
-                    .map(|&(mx, mz)| store.get(mx as u32, mz as u32))
-                    .collect()
-            })
-            .unwrap_or_default();
-        #[cfg(all(since_530, before_647))]
         self.write(RebuildRegion {
             player_x: coord.x(),
             player_z: coord.z(),
             player_plane: coord.y(),
             templates,
-            xtea_keys,
-        });
-        #[cfg(since_647)]
-        self.write(RebuildRegion {
-            player_x: coord.x(),
-            player_z: coord.z(),
-            size: 0,
-            map_type: 2,
-            force: true,
-            templates,
-            xtea_keys,
         });
     }
 
     /// Stops tracking every npc, as the client's npc list was emptied.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn forget_npcs(&mut self) {
         let npcs = &mut engine_mut().npc_list;
         for &nid in self.player.build_area.npcs.iter() {
@@ -4081,12 +3602,6 @@ pub trait EnginePlayer {
     fn tele(&mut self, coord: CoordGrid);
 }
 
-/// Requests turned down that a real client makes too: a second click on a
-/// dialog's "continue" after it closed, an option the content has no script
-/// for. (A mistyped cheat command is the player's own, and isn't counted
-/// either.)
-const UNREMARKABLE: [&str; 2] = ["Trigger not found", "Player does not have an active"];
-
 impl EnginePlayer for ActivePlayer {
     /// Drains the network inbox into a read queue, then processes packets
     /// in a loop until per-category rate limits are reached or no whole
@@ -4156,14 +3671,8 @@ impl EnginePlayer for ActivePlayer {
                 return None;
             }
         };
-        let opcode = prot as u8;
         let info = prot.info();
         let malformed = !prot.validate(&buf.data);
-
-        if let Some(at) = self.handle.arrived() {
-            self.watch.arrived(at);
-        }
-        self.watch.client(engine().clock, &prot, opcode, &buf.data);
 
         let independent = match prot {
             ClientProt::MoveGameClick
@@ -4187,7 +3696,6 @@ impl EnginePlayer for ActivePlayer {
         #[rustfmt::skip]
         let success = if malformed {
             debug!("Malformed {prot:?}: {} byte(s)", buf.len());
-            self.watch.anticheat.malformed();
             false
         } else {
             let len = buf.len();
@@ -4412,8 +3920,6 @@ impl EnginePlayer for ActivePlayer {
                 #[cfg(since_647)]
                 ClientProt::ClanchannelKickUser => ClanchannelKickUser::decode(&mut buf, len).handle(self),
                 #[cfg(since_647)]
-                ClientProt::WorldlistFetch => WorldlistFetch::decode(&mut buf, len).handle(self),
-                #[cfg(since_647)]
                 ClientProt::ClickWorldMap => ClickWorldMap::decode(&mut buf, len).handle(self),
                 #[cfg(since_530)]
                 ClientProt::ApCoordT => ApCoordT::decode(&mut buf, len).handle(self),
@@ -4441,15 +3947,8 @@ impl EnginePlayer for ActivePlayer {
                 Err(err) => {
                     #[cfg(debug_assertions)]
                     self.message_game_wrapped(&err.to_string());
-                    // The client's own doing: the anticheat counts it, and a
-                    // log line each would let a client flood the log.
                     if let ScriptError::Client(why) = &err {
                         debug!("{prot:?}: {why}");
-                        if !matches!(prot, ClientProt::ClientCheat)
-                            && !UNREMARKABLE.iter().any(|ok| why.starts_with(ok))
-                        {
-                            self.watch.anticheat.rejected();
-                        }
                     } else {
                         error!("{err}");
                     }
@@ -4745,9 +4244,6 @@ impl EnginePlayer for ActivePlayer {
 
             if !self.player.build_area.loaded_zones.contains(&zone_coord) {
                 self.player.build_area.loaded_zones.push(zone_coord);
-                self.watch
-                    .anticheat
-                    .zone_sent(zone_coord.x(), zone_coord.z());
             }
         }
 
@@ -4929,7 +4425,7 @@ impl EnginePlayer for ActivePlayer {
                     self.player.jump();
                 }
                 self.cancel_input_path();
-                #[cfg(since_530)]
+                #[cfg(since_377)]
                 if coord.x() >= REGION_X && from.x() < REGION_X {
                     self.player.region_entry = Some(from);
                 }

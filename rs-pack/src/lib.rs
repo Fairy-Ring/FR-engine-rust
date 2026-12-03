@@ -235,7 +235,8 @@ pub(crate) mod config_crc {
     pub const HUNT: i32 = 1104745215;
 }
 
-#[cfg(rev = "289")]
+// TODO(M1-377): replace the borrowed 289 config CRCs with 377's.
+#[cfg(any(rev = "289", rev = "377"))]
 pub(crate) mod config_crc {
     pub const SEQ: i32 = -2029399626;
     pub const LOC: i32 = -795412965;

@@ -9,11 +9,8 @@ use rs_pack::cache::{CacheStore, VarValue};
 use rs_pack::types::PlayerStat;
 use rs_stat::{get_exp_by_level, get_level_by_exp};
 use rs_ver::TypeId;
-use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::error;
+use std::sync::RwLock;
 
 /// Magic number at the start of every binary save file for format validation.
 const SAV_MAGIC: u16 = 0x2004;
@@ -596,102 +593,47 @@ pub fn apply_new_player_defaults(player: &mut Player) {
 }
 
 // ---- File I/O ----
+/// The directory holding binary player saves. Defaults to `data/players`.
+static SAVE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
-/// Builds the on-disk save path `data/players/{username}.sav` for a player.
+/// Sets the process-wide save directory. The server calls this from
+/// `--save-dir` before the persistence task starts.
+pub fn set_save_dir(dir: PathBuf) {
+    *SAVE_DIR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dir);
+}
+
+fn save_dir() -> PathBuf {
+    SAVE_DIR
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_else(|| Path::new("data").join("players"))
+}
+
+/// Safe file name for a player's `.sav`: lowercase ASCII alphanumerics,
+/// dashes and underscores only.
+pub fn safe_player_name(username: &str) -> String {
+    let mut out = String::with_capacity(username.len());
+    for c in username.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() { "player".into() } else { out }
+}
+
+/// Builds the on-disk save path for a player.
 fn save_path(username: &str) -> PathBuf {
-    Path::new("data")
-        .join("players")
-        .join(format!("{}.sav", username))
+    save_dir().join(format!("{}.sav", safe_player_name(username)))
 }
 
-/// Writes binary save data to a local file at `data/players/{username}.sav`.
-///
-/// Creates the `data/players/` directory if it does not exist.
-///
-/// # Arguments
-/// * `username` - The player's username (used as the filename stem).
-/// * `data` - The binary save data to write.
-///
-/// # Side Effects
-/// * Creates or overwrites the `.sav` file on disk.
-/// * Logs an error if the directory or file cannot be created.
-pub fn save_to_file(username: &str, data: &[u8]) {
-    write_atomically(&save_path(username), username, data);
-}
-
-/// Writes binary save data that the database refused (this world no longer
-/// owns the player's session) to `data/players/{username}.sav.orphaned-{ms}`,
-/// where the sync never reads it. Kept for manual recovery only.
-pub fn save_orphan(username: &str, data: &[u8]) {
-    write_atomically(&orphan_path(username), username, data);
-}
-
-/// Moves the local save file `data/players/{username}.sav` aside as an
-/// orphan (see [`save_orphan`]), out of the sync's reach.
-pub fn orphan_save_file(username: &str) {
-    let to = orphan_path(username);
-    if let Err(e) = fs::rename(save_path(username), &to) {
-        error!("Failed to orphan save file for '{}': {}", username, e);
-    }
-}
-
-fn orphan_path(username: &str) -> PathBuf {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    Path::new("data")
-        .join("players")
-        .join(format!("{username}.sav.orphaned-{ms}"))
-}
-
-/// Writes `data` to a temporary file, flushes it to disk, then renames it
-/// over `path`, so a crash mid-write never leaves a truncated save behind.
-fn write_atomically(path: &Path, username: &str, data: &[u8]) {
-    let dir = Path::new("data").join("players");
-    if let Err(e) = fs::create_dir_all(&dir) {
-        error!("Failed to create save directory: {}", e);
-        return;
-    }
-    let tmp = path.with_extension("tmp");
-    let result = File::create(&tmp)
-        .and_then(|mut f| {
-            f.write_all(data)?;
-            f.sync_all()
-        })
-        .and_then(|()| fs::rename(&tmp, path));
-    if let Err(e) = result {
-        error!("Failed to write save file for '{}': {}", username, e);
-        let _ = fs::remove_file(&tmp);
-    }
-}
-
-/// Reads binary save data from the local file `data/players/{username}.sav`.
-///
-/// # Arguments
-/// * `username` - The player's username (used as the filename stem).
-///
-/// # Returns
-/// `Some(data)` if the file exists and is readable, `None` otherwise.
-pub fn load_from_file(username: &str) -> Option<Vec<u8>> {
-    let path = save_path(username);
-    fs::read(&path).ok()
-}
-
-/// Whether there's a local save file for `username` waiting to be synced.
+/// Whether there's a local save file for `username`.
 pub fn has_save_file(username: &str) -> bool {
     save_path(username).is_file()
-}
-
-/// Deletes the local save file `data/players/{username}.sav` if it exists.
-///
-/// Silently ignores errors (e.g. file does not exist).
-///
-/// # Arguments
-/// * `username` - The player's username (used as the filename stem).
-pub fn delete_save_file(username: &str) {
-    let path = save_path(username);
-    let _ = fs::remove_file(path);
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use rs_db::ModAction;
+use crate::db_types::ModAction;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Chat kinds, indexing [`Counters::chat`] and [`Counters::chat_muted`].

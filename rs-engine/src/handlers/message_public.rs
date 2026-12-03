@@ -3,12 +3,12 @@ use crate::core::engine;
 use crate::counters::{self, CHAT_PUBLIC, COUNTERS};
 #[cfg(since_647)]
 use crate::counters::{CHAT_CLAN, CHAT_FRIENDS_CHAT, CHAT_PRIVATE};
+use crate::db_types::chat_channel;
 use crate::handlers::ClientGameHandler;
 #[cfg(since_647)]
 use crate::social::{self, CHAT_TEXT, ChatTarget};
 #[cfg(since_530)]
 use rs_crypto::huffman::Huffman;
-use rs_db::chat_channel;
 #[cfg(since_647)]
 use rs_entity::player::CHAT_MODE_PUBLIC;
 #[cfg(since_530)]
@@ -84,8 +84,6 @@ impl ClientGameHandler for MessagePublic {
             return Ok(());
         }
 
-        let ms = active.watch.packet_ms();
-        active.watch.anticheat.chatted(ms);
         let text = unpack(&self.bytes);
         let message = engine().wordenc().filter(&text);
         active.player.info.chat_bytes = Some(pack(&message).into_boxed_slice());

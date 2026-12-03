@@ -184,7 +184,7 @@ pub(crate) struct MapLocEntry {
 /// The locs are in map order within each zone, the zones in turn by level,
 /// x and z, so a copied zone reads only its own, and each zone keeps the
 /// longest side of its locs.
-#[cfg(since_530)]
+#[cfg(since_377)]
 pub(crate) struct SquareTemplate {
     pub(crate) lands: Box<[u8; MAPSQUARE]>,
     locs: Vec<MapLocEntry>,
@@ -192,7 +192,7 @@ pub(crate) struct SquareTemplate {
     largest: Box<[u8; 256]>,
 }
 
-#[cfg(since_530)]
+#[cfg(since_377)]
 impl SquareTemplate {
     fn new(
         lands: Box<[u8; MAPSQUARE]>,
@@ -637,7 +637,7 @@ impl GameMap {
     }
 
     /// Decodes mapsquare (`mx`, `mz`) for copying its zones into a region.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub(crate) fn decode_template(cache: &CacheStore, mx: u8, mz: u8) -> SquareTemplate {
         let mut lands = Box::new([0; MAPSQUARE]);
         if let Some(data) = cache.mapsquares.get(&('m', mx, mz)) {

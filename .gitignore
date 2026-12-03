@@ -29,15 +29,9 @@ data/
 
 pkg
 
-# News images and videos uploaded to a local rs-web
-/rs-web/media/
 
 *.tar.gz
 
-# Optional local reference caches and unpack diagnostics
-/expected/
-/content/530/unpack_report.txt
-/content/647/unpack_report.txt
 
 # Script sources in any feature folder
 !content/*/scripts/**/

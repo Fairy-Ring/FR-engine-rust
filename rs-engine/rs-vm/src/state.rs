@@ -1,6 +1,6 @@
 #[cfg(since_647)]
 use crate::ControllerUid;
-#[cfg(since_530)]
+#[cfg(since_377)]
 use crate::RegionUid;
 pub use crate::iterators::*;
 use crate::pointer::{ScriptPointer, ScriptPointerSet};
@@ -69,9 +69,9 @@ pub struct ScriptState {
     pub active_controller: Option<ControllerUid>,
     #[cfg(since_647)]
     pub active_controller2: Option<ControllerUid>,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub active_region: Option<RegionUid>,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub active_region2: Option<RegionUid>,
 
     pub last_int: Option<i32>,
@@ -188,9 +188,9 @@ impl ScriptState {
             active_controller: None,
             #[cfg(since_647)]
             active_controller2: None,
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             active_region: None,
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             active_region2: None,
             last_int: None,
             #[cfg(since_530)]
@@ -351,7 +351,7 @@ impl ScriptState {
             self.active_controller = None;
             self.active_controller2 = None;
         }
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         {
             self.active_region = None;
             self.active_region2 = None;

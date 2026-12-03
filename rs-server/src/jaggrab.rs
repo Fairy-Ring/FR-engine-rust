@@ -32,6 +32,7 @@ pub async fn serve(host: String, port: u16, cache: SharedCache, guard: Connectio
             debug!("JAGGRAB {} connection limit reached", addr);
             continue;
         };
+        let cache = cache.clone();
         tokio::spawn(async move {
             let _permit = permit;
             if let Err(e) = handle(stream, addr, cache).await {

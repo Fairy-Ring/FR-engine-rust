@@ -1,7 +1,6 @@
 use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::core::engine;
 use crate::handlers::ClientGameHandler;
-use crate::watch::Op;
 use rs_entity::InteractionTarget;
 use rs_protocol::network::game::client::opnpc1::OpNpc1;
 use rs_protocol::network::game::client::opnpc2::OpNpc2;
@@ -90,7 +89,6 @@ impl ClientGameHandler for OpNpc5 {
 #[cfg(since_530)]
 impl ClientGameHandler for OpNpc6 {
     fn handle(self, active: &mut ActivePlayer) -> Result<(), ScriptError> {
-        active.watch_op(Op::Other);
         let engine = engine();
         let shown = active
             .player
@@ -141,7 +139,6 @@ impl ClientGameHandler for OpNpc6 {
 /// **Called by:** `OpNpc1::handle` through `OpNpc5::handle`
 /// **Calls:** `ActivePlayer::clear_pending_action`, `player.set_interaction`
 fn handle(op: u8, nid: u16, active: &mut ActivePlayer) -> Result<(), ScriptError> {
-    active.watch_op(Op::Npc { op, nid });
     if active.player.state.delayed {
         active.unset_map_flag();
         return Ok(());

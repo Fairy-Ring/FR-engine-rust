@@ -19,22 +19,18 @@ pub use zones::PendingZoneEvent;
 use crate::MAX_NPCS;
 use crate::clients::client_db::{DbRequest, DbResponse};
 use crate::clients::client_ether::{EtherInbound, EtherOutbound};
-use crate::controls::Controls;
+use crate::db_types::LogBatch;
 use crate::info::{NpcInfo, NpcSnapshot, PlayerInfo, PlayerSnapshots};
 use crate::map::GameMap;
 use crate::pathfinding::InputPaths;
 #[cfg(since_647)]
 use crate::phases::controller::Controllers;
-#[cfg(since_530)]
+#[cfg(since_377)]
 use crate::region::Regions;
 use crate::script::errors::ScriptErrors;
 use crate::script::register_ops;
-use crate::watch::ReplayRequest;
-#[cfg(since_647)]
-use crate::world_list;
 use mpsc::{UnboundedReceiver, UnboundedSender};
 use rs_datastruct::LinkList;
-use rs_db::LogBatch;
 use rs_grid::{CoordGrid, ZoneCoordGrid};
 use rs_info::{NpcRenderer, PlayerRenderer};
 use rs_inv::Inventory;
@@ -42,8 +38,6 @@ use rs_pack::cache::CacheStore;
 use rs_pack::cache::script::ScriptProvider;
 #[cfg(since_530)]
 use rs_pack::startup::InterfaceLayout;
-#[cfg(since_647)]
-use rs_protocol::world_list::WorldList;
 use rs_util::random::JavaRandom;
 use rs_var::VarSet;
 use rs_ver::TypeId;
@@ -58,7 +52,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::mem::replace;
 use std::net::IpAddr;
-use std::ptr;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
@@ -122,13 +116,12 @@ pub fn engine_mut() -> &'static mut Engine {
 /// # Thread Safety
 ///
 /// `Engine` is only ever accessed from the single world-tick task.
-/// `unsafe impl Send` is provided so it can be moved into that task;
+/// It is moved into that task once, then only accessed there.
 /// it is *not* `Sync` and must never be shared across threads.
 pub struct Engine {
     pub clock: u32,
     pub shutdown_clock: Option<u32>,
     pub maintenance_mode: bool,
-    pub controls: Controls,
     date_origin_ms: i64,
     date_origin: Instant,
     pub(crate) cycle_date_ms: i64,
@@ -144,10 +137,9 @@ pub struct Engine {
     pub zones: ZoneMap,
     pub new_player_rx: UnboundedReceiver<LoginRequest>,
     pub scripts: ScriptProvider,
-    pub cache: &'static CacheStore,
+    pub cache: Arc<CacheStore>,
     #[cfg(since_530)]
     pub layout: InterfaceLayout,
-    cache_ptr: *mut CacheStore,
     tick_stats_tx: Option<Sender<TickStats>>,
     pub(crate) gather_output: bool,
     pub reload_tx: UnboundedSender<()>,
@@ -161,11 +153,11 @@ pub struct Engine {
     pub ops: OpsRegistry<EngineHost<Engine>>,
     pub zones_tracking: FxHashSet<ZoneCoordGrid>,
     pub pending_zone_events: BTreeMap<u32, Vec<PendingZoneEvent>>,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub regions: Regions,
     #[cfg(since_647)]
     pub controllers: Controllers,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub(crate) dropped_zones: Vec<ZoneCoordGrid>,
     pub obj_appeared: FxHashMap<(CoordGrid, TypeId), Instant>,
     pub world_queue: LinkList<ScriptState>,
@@ -177,11 +169,8 @@ pub struct Engine {
     pub ether_rx: UnboundedReceiver<EtherInbound>,
     pub db_tx: Option<UnboundedSender<DbRequest>>,
     pub db_rx: UnboundedReceiver<DbResponse>,
-    pub replay_tx: Option<mpsc::Sender<ReplayRequest>>,
     pub db_ready: bool,
     pub ether_ready: bool,
-    #[cfg(since_647)]
-    pub world_list: WorldList,
     pub pending_logins: Vec<PendingLogin>,
     pub next_login_id: u32,
     pub login_failures: FxHashMap<IpAddr, LoginFailures>,
@@ -195,12 +184,6 @@ pub struct Engine {
     pub vars: VarSet,
     pub(crate) reusable_script: Option<ScriptState>,
 }
-
-// SAFETY: Engine is only accessed from the single world-tick tokio task.
-// The *mut CacheStore points to the same Box::leak'd allocation that all
-// &'static CacheStore references share; it is only written during reload_assets
-// which runs exclusively on that task.
-unsafe impl Send for Engine {}
 
 /// Builds rs-pathfinder's collision and zone flag tables (144 MiB, nearly all
 /// of it never written) while the heap is still fresh. Built after the cache
@@ -273,8 +256,7 @@ impl Engine {
         client_pathfinder: bool,
         new_player_rx: UnboundedReceiver<LoginRequest>,
         scripts: ScriptProvider,
-        cache: &'static CacheStore,
-        cache_ptr: *mut CacheStore,
+        cache: Arc<CacheStore>,
         #[cfg(since_530)] layout: InterfaceLayout,
         stats_tx: Sender<TickStats>,
         reload_tx: UnboundedSender<()>,
@@ -310,7 +292,7 @@ impl Engine {
         }
 
         let mut zones = ZoneMap::new();
-        let spawned_npcs = GameMap::load(members, cache, &mut zones);
+        let spawned_npcs = GameMap::load(members, &cache, &mut zones);
 
         let vars = VarSet::new(cache.varss.types.iter().map(|v| v.var_type));
 
@@ -325,7 +307,6 @@ impl Engine {
             clock: 0,
             shutdown_clock: None,
             maintenance_mode: false,
-            controls: Controls::default(),
             date_origin_ms,
             date_origin: Instant::now(),
             cycle_date_ms: date_origin_ms,
@@ -342,7 +323,6 @@ impl Engine {
             new_player_rx,
             scripts,
             cache,
-            cache_ptr,
             #[cfg(since_530)]
             layout,
             tick_stats_tx: Some(stats_tx),
@@ -358,11 +338,11 @@ impl Engine {
             ops,
             zones_tracking: FxHashSet::default(),
             pending_zone_events: BTreeMap::new(),
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             regions: Regions::default(),
             #[cfg(since_647)]
             controllers: Controllers::default(),
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             dropped_zones: Vec::new(),
             obj_appeared: FxHashMap::default(),
             world_queue: LinkList::new(),
@@ -374,11 +354,8 @@ impl Engine {
             ether_rx,
             db_tx,
             db_rx,
-            replay_tx: None,
             db_ready: false,
             ether_ready: false,
-            #[cfg(since_647)]
-            world_list: world_list(Vec::new()),
             pending_logins: Vec::new(),
             next_login_id: 0,
             login_failures: FxHashMap::default(),
@@ -454,17 +431,14 @@ impl Engine {
             }
             active.player.varcs = varcs;
         }
-        unsafe {
-            ptr::drop_in_place(self.cache_ptr);
-            ptr::write(self.cache_ptr, *new_store);
-        }
+        self.cache = Arc::from(new_store);
         self.scripts = new_scripts;
         #[cfg(since_530)]
         {
             self.layout = layout;
-            self.regions.forget_squares();
         }
-        self.controls.refresh(&self.scripts);
+        #[cfg(since_377)]
+        self.regions.forget_squares();
         let count = self.scripts.count();
 
         #[cfg(debug_assertions)]
@@ -478,7 +452,6 @@ impl Engine {
     /// scripts, to free off the engine thread.
     pub fn reload_scripts(&mut self, new_scripts: ScriptProvider) -> (usize, ScriptProvider) {
         let old = replace(&mut self.scripts, new_scripts);
-        self.controls.refresh(&self.scripts);
         let count = self.scripts.count();
         info!("Script reload applied - {} scripts loaded", count);
         (count, old)

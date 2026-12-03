@@ -23,8 +23,7 @@ pub type Handler<K> = fn(&mut ScriptState, &mut <K as HostKind>::Host<'_>) -> Re
 /// consumed by `vm::run` to dispatch opcodes at runtime.
 ///
 /// # Call Stack
-/// **Called by:** `Engine::new` via `register_ops` (rs-engine/src/script/mod.rs),
-/// `LobbyVm::new` (rs-lobby/src/script.rs)
+/// **Called by:** `Engine::new` via `register_ops` (rs-engine/src/script/mod.rs)
 /// **Used by:** `vm::run` (rs-vm/src/vm.rs)
 pub struct OpsRegistry<K: HostKind> {
     table: Box<[Option<Handler<K>>]>,
@@ -102,8 +101,7 @@ impl<K: HostKind> OpsRegistry<K> {
     /// unknown opcode, never a read past the table.
     ///
     /// # Call Stack
-    /// **Called by:** `vm::run` during opcode dispatch, `LobbyVm::new`
-    /// (rs-lobby/src/script.rs) when it picks the lobby's handlers
+    /// **Called by:** `vm::run` during opcode dispatch
     #[inline(always)]
     pub fn get(&self, opcode: u16) -> Option<Handler<K>> {
         self.table.get(opcode as usize).copied().flatten()

@@ -5,7 +5,6 @@ use crate::handlers::op_common::{
     HeldCheck, action_target, check_held, in_build_area, loc_target, members_blocked,
     use_component_ok, zone_loc,
 };
-use crate::watch::{Target, Using};
 use rs_grid::CoordGrid;
 #[cfg(before_647)]
 use rs_protocol::network::game::client::oplocu::OpLocU;
@@ -41,7 +40,6 @@ pub(super) fn handle(
     obj: u16,
     active: &mut ActivePlayer,
 ) -> Result<(), ScriptError> {
-    active.watch_use(Using::Item(TypeId::new(obj)), Target::Loc { id: loc, x, z });
     if active.player.state.delayed {
         active.unset_map_flag();
         return Ok(());

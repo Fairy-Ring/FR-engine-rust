@@ -1,4 +1,3 @@
-use crate::console::home_for;
 use crate::core::{Engine, PendingZoneEvent, next_free_id};
 use crate::map::{
     BLOCK_MAP_SQUARE, GameMap, LINK_BELOW, MAPSQUARE, REMOVE_ROOFS, SquareTemplate,
@@ -16,6 +15,11 @@ use rs_vm::{RegionUid, ScriptError};
 use rsmod::rsmod::flag::zone_flag::ZoneFlag;
 use rustc_hash::FxHashMap;
 use std::mem;
+
+/// Default home tile for a player who cannot return to a saved region.
+pub(crate) fn home_for(_x: u16, _z: u16) -> (u16, u16, u8) {
+    (3222, 3218, 0)
+}
 
 /// Where region space starts: no static map lies at or east of this x.
 pub const REGION_X: u16 = 6400;
@@ -371,6 +375,7 @@ impl Engine {
 
     /// The tile painted areas are read from for `coord`: a region tile's
     /// source tile.
+    #[cfg(since_530)]
     pub(crate) fn area_tile(&self, coord: CoordGrid) -> CoordGrid {
         if coord.x() < REGION_X {
             return coord;
@@ -533,7 +538,7 @@ impl Engine {
     /// stays cheap.
     fn rebuild_region(&mut self, slot: usize, changed: &[(u16, u16, [u32; 4])]) {
         let (ox, oz, zones) = bounds(slot);
-        let cache = self.cache;
+        let cache = &self.cache;
         let mut region = self.regions.slots[slot].region.take().unwrap();
         let mut squares = mem::take(&mut self.regions.squares);
         if squares.len() > SQUARES {

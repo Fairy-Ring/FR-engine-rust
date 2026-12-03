@@ -3,6 +3,7 @@ use crate::core::engine;
 #[cfg(before_647)]
 use crate::counters::CHAT_PRIVATE;
 use crate::counters::{self, CHAT_PUBLIC, COUNTERS};
+use crate::db_types::chat_channel;
 use crate::handlers::ClientGameHandler;
 #[cfg(since_647)]
 use crate::handlers::message_public::chat_counter;
@@ -10,7 +11,6 @@ use crate::handlers::message_public::chat_counter;
 use crate::handlers::message_public::not_in_clan_chat;
 #[cfg(since_647)]
 use crate::social::{self, CHAT_QUICK, ChatTarget, name_key};
-use rs_db::chat_channel;
 use rs_io::Packet;
 use rs_pack::ParamValue;
 use rs_pack::cache::quickchatphrase::QuickChatDynamicCommand;

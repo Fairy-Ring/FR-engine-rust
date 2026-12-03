@@ -4,7 +4,6 @@ use crate::handlers::ClientGameHandler;
 use crate::handlers::op_common::{
     HeldCheck, action_target, check_held, members_blocked, player_target_ok, use_component_ok,
 };
-use crate::watch::{Target, Using};
 use rs_entity::InteractionTarget;
 #[cfg(before_647)]
 use rs_protocol::network::game::client::opplayeru::OpPlayerU;
@@ -30,7 +29,6 @@ pub(super) fn handle(
     obj: u16,
     active: &mut ActivePlayer,
 ) -> Result<(), ScriptError> {
-    active.watch_use(Using::Item(TypeId::new(obj)), Target::Player(pid));
     if active.player.state.delayed {
         active.unset_map_flag();
         return Ok(());

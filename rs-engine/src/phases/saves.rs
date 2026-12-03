@@ -5,10 +5,7 @@ use crate::clients::client_db::{AuthResult, DbResponse, LoadResult, ModOutcome, 
 use crate::core::Engine;
 #[cfg(since_647)]
 use crate::core::engine;
-use crate::save::delete_save_file;
-#[cfg(since_647)]
-use crate::world_list;
-use rs_db::ModAction;
+use crate::db_types::ModAction;
 use rs_entity::StaffModLevel;
 use rs_protocol::LoginResponse;
 use rs_util::base37::{to_raw_username, to_screen_name};
@@ -46,8 +43,6 @@ impl Engine {
     ///
     /// * `DbReady` -- marks the database as available, enabling logins, and
     ///   resends any logout save that failed while it was away.
-    /// * `DbDisconnected` -- marks the database as unavailable, rejects
-    ///   all pending logins with [`LoginResponse::LoginServerOffline`].
     /// * `AuthResponse` -- completes authentication for the pending login
     ///   it names. On success, records the player's staff level, from 647
     ///   sends the ether login check (`Engine::check_login`), and attempts
@@ -96,8 +91,6 @@ impl Engine {
     pub(crate) fn saves(&mut self) {
         while let Ok(msg) = self.db_rx.try_recv() {
             match msg {
-                #[cfg(since_647)]
-                DbResponse::Worlds(worlds) => self.world_list = world_list(worlds),
                 DbResponse::DbReady => {
                     self.db_ready = true;
                     info!("DB ready - logins enabled");
@@ -111,14 +104,6 @@ impl Engine {
                         self.send_logout_save(user37);
                     }
                 }
-                DbResponse::DbDisconnected => {
-                    self.db_ready = false;
-                    warn!("DB disconnected - logins disabled");
-                    while !self.pending_logins.is_empty() {
-                        let idx = self.pending_logins.len() - 1;
-                        self.reject_pending_login(idx, LoginResponse::LoginServerOffline);
-                    }
-                }
                 DbResponse::AuthResponse { login, result } => {
                     if let Some(idx) = self.pending_logins.iter().position(|p| p.id == login) {
                         match result {
@@ -126,7 +111,7 @@ impl Engine {
                                 staff_mod_level,
                                 muted_for,
                                 left_other_world,
-                                account_age,
+                                account_age: _,
                                 unread_messages,
                                 played,
                                 member,
@@ -135,10 +120,6 @@ impl Engine {
                                 ..
                             } => {
                                 let staff = StaffModLevel::from_u8(staff_mod_level);
-                                if !self.controls.admits(staff, account_age) {
-                                    self.reject_pending_login(idx, LoginResponse::BadSave);
-                                    continue;
-                                }
                                 #[cfg(since_254)]
                                 if let Some(secs) =
                                     profile_transfer_wait(staff_mod_level, left_other_world)
@@ -196,6 +177,7 @@ impl Engine {
                             LoadResult::Loaded {
                                 profile,
                                 chat_filters,
+                                ..
                             },
                         ) => {
                             self.pending_logins[idx].profile = Some(profile.map(|p| *p));
@@ -232,7 +214,7 @@ impl Engine {
                     logout,
                 } => {
                     match outcome {
-                        SaveOutcome::Stored => delete_save_file(&username),
+                        SaveOutcome::Stored => {}
                         SaveOutcome::Unregistered => {
                             warn!("No registered player '{}', keeping local file", username)
                         }

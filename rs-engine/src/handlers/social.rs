@@ -76,7 +76,6 @@ impl ClientGameHandler for FriendListDel {
             return Ok(());
         }
         active.friends.retain(|&f| f != user37);
-        active.watch.forget_friend(user37 as u64);
         engine().send_ether(EtherOutbound::FriendDel {
             owner37: active.uid().username37(),
             friend37: user37 as u64,

@@ -5,7 +5,6 @@ use crate::handlers::op_common::transmitted_inv;
 use crate::handlers::op_common::{action_target, npc_target_ok, spell_component_ok};
 #[cfg(since_647)]
 use crate::handlers::opnpcu;
-use crate::watch::{Target, Using};
 use rs_entity::InteractionTarget;
 use rs_protocol::network::game::client::opnpct::OpNpcT;
 use rs_vm::ScriptError;
@@ -21,7 +20,6 @@ impl ClientGameHandler for OpNpcT {
         if transmitted_inv(active, com).is_some() {
             return opnpcu::handle(self.nid, com, self.slot, self.obj.g2(), active);
         }
-        active.watch_use(Using::Spell(com), Target::Npc(self.nid));
         if active.player.state.delayed {
             active.unset_map_flag();
             return Ok(());

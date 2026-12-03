@@ -1,10 +1,6 @@
 use crate::active_npc::ActiveNpc;
 use crate::active_player::ActivePlayer;
 use crate::build::ActiveBuildArea;
-#[cfg(before_530)]
-use crate::core::OtherPlayers;
-use crate::core::engine;
-use crate::watch::Target;
 #[cfg(since_530)]
 use rs_entity::MoveSpeed;
 use rs_entity::{BuildArea, MAX_NPCS, MAX_PLAYERS, Npc, PathingEntity, Player};
@@ -589,12 +585,6 @@ impl PlayerInfo {
             let build: &mut BuildArea = &mut active.player.build_area;
 
             if rebuild || dx > build.view_distance as i32 || dz > build.view_distance as i32 {
-                if active.watch.checking() {
-                    let clock = engine().clock;
-                    for &pid in build.players.iter() {
-                        active.watch.anticheat.lost(Target::Player(pid), clock);
-                    }
-                }
                 build.rebuild_players(snap, map, px, py, pz, self_pid);
             } else {
                 build.resize();
@@ -852,12 +842,6 @@ impl PlayerInfo {
         // 1 + 2 = 3 bits
         self.bw.pbit::<3>(&mut self.buf, (1 << 2) | 3);
         active.player.build_area.players.remove_bit(other);
-        if active.watch.checking() {
-            active
-                .watch
-                .anticheat
-                .lost(Target::Player(other), engine().clock);
-        }
     }
 
     /// A teleport to `x`, `z` within the build area, on level `y`.
@@ -888,12 +872,6 @@ impl PlayerInfo {
         );
     }
 
-    #[inline(always)]
-    #[cfg(before_530)]
-    fn idle(&mut self) {
-        self.bw.pbit::<1>(&mut self.buf, 0);
-    }
-
     /// Whether a newly added player's blocks carry its appearance: only when
     /// the observer doesn't already have it.
     #[inline(always)]
@@ -912,97 +890,6 @@ impl PlayerInfo {
     #[inline(always)]
     fn fits(&self, bits_to_add: usize, bytes_to_add: usize) -> bool {
         room(&self.bw, &self.updates, bits_to_add, bytes_to_add)
-    }
-
-    /// A session replay's keyframe (see [`crate::watch`]): `PLAYER_INFO`
-    /// bodies that bring a client that has just logged in to what `active`'s
-    /// client shows now. The local player stands where they are, and the
-    /// players its client tracks are added in the same order, so the next
-    /// live update applies. More than one body when it all doesn't fit in
-    /// one. Only the players in view are handed over: the caller has the
-    /// server forget the others' appearances (see
-    /// [`BuildArea::forget_untracked_appearances`]).
-    ///
-    /// Reads the observer's state without changing it.
-    #[cfg(before_530)]
-    pub fn keyframe(
-        renderer: &mut PlayerRenderer,
-        players: OtherPlayers<'_>,
-        active: &ActivePlayer,
-    ) -> Vec<Vec<u8>> {
-        let build = &active.player.build_area;
-        let tracked = build.players.iter();
-        let mut info = PlayerInfo::new();
-        let mut known = 0usize;
-        let mut bodies = Vec::new();
-        let coord = active.player.pathing.coord;
-        loop {
-            info.updates.pos = 0;
-            info.bw.reset();
-            if bodies.is_empty() {
-                info.teleport(
-                    coord.x() as i32 - build.origin.zone_origin_x() as i32,
-                    coord.y() as i32,
-                    coord.z() as i32 - build.origin.zone_origin_z() as i32,
-                    true,
-                    true,
-                );
-                renderer.write_keyframe_block(
-                    &mut info.updates,
-                    active.player.uid.pid(),
-                    &active.player.info,
-                    coord,
-                );
-            } else {
-                info.idle();
-            }
-            info.bw.pbit::<8>(&mut info.buf, known as i32);
-            for _ in 0..known {
-                info.idle();
-            }
-            while known < tracked.len() {
-                let pid = tracked[known];
-                let other = players.get(pid);
-                let len = other.map_or(1, |_| renderer.lowdefinitions(pid) + 32);
-                if !info.fits(PlayerInfo::BITS_ADD + PlayerInfo::BITS_END, len) {
-                    break;
-                }
-                let (x, z) = other.map_or((0, 0), |other| {
-                    (
-                        other.player.pathing.coord.x() as i32 - coord.x() as i32,
-                        other.player.pathing.coord.z() as i32 - coord.z() as i32,
-                    )
-                });
-                // 11 + 5 + 5 + 1 + 1 = 23 bits
-                info.bw.pbit::<23>(
-                    &mut info.buf,
-                    ((pid as i32) << 12) | ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | (1 << 1) | 1,
-                );
-                match other {
-                    Some(other) => renderer.write_keyframe_block(
-                        &mut info.updates,
-                        pid,
-                        &other.player.info,
-                        other.player.pathing.coord,
-                    ),
-                    // Gone this tick: the live stream drops it next.
-                    None => info.updates.p1(0),
-                }
-                known += 1;
-            }
-            if info.updates.pos > 0 {
-                info.bw
-                    .pbit::<{ PlayerInfo::BITS_END }>(&mut info.buf, MAX_PLAYERS as i32 - 1);
-                info.bw.finish(&mut info.buf);
-                info.buf.pdata(&info.updates.data, 0, info.updates.pos);
-            } else {
-                info.bw.finish(&mut info.buf);
-            }
-            bodies.push(info.buf.data[..info.buf.pos].to_vec());
-            if known >= tracked.len() {
-                return bodies;
-            }
-        }
     }
 
     #[cfg(since_647)]
@@ -1088,12 +975,6 @@ impl PlayerInfo {
     ) {
         self.write_region(renderer, index as u16);
         observer.player.build_area.players.remove(index as u16);
-        if observer.watch.checking() {
-            observer
-                .watch
-                .anticheat
-                .lost(Target::Player(index as u16), engine().clock);
-        }
     }
 
     #[cfg(since_647)]
@@ -1284,12 +1165,6 @@ impl NpcInfo {
             || dx > BuildArea::PREFERRED_VIEW_DISTANCE as i32
             || dz > BuildArea::PREFERRED_VIEW_DISTANCE as i32
         {
-            if active.watch.checking() {
-                let clock = engine().clock;
-                for &nid in build.npcs.iter() {
-                    active.watch.anticheat.lost(Target::Npc(nid), clock);
-                }
-            }
             build.rebuild_npcs(npcs);
         }
 
@@ -1501,12 +1376,6 @@ impl NpcInfo {
         // 1 + 2 = 3 bits
         bw.pbit::<3>(buf, (1 << 2) | 3);
         active.player.build_area.npcs.remove_bit(other);
-        if active.watch.checking() {
-            active
-                .watch
-                .anticheat
-                .lost(Target::Npc(other), engine().clock);
-        }
     }
 
     /// Checks whether the buffer has room for the given number of additional
@@ -1514,85 +1383,6 @@ impl NpcInfo {
     #[inline(always)]
     fn fits(&self, bits_to_add: usize, bytes_to_add: usize) -> bool {
         room(&self.bw, &self.updates, bits_to_add, bytes_to_add)
-    }
-
-    /// A session replay's keyframe (see [`PlayerInfo::keyframe`]): `NPC_INFO`
-    /// bodies that add the NPCs `active`'s client tracks, in the same order.
-    /// More than one when they don't all fit in one.
-    ///
-    /// Reads the observer's state without changing it.
-    #[cfg(before_530)]
-    pub fn keyframe(
-        renderer: &mut NpcRenderer,
-        npcs: &[Option<Box<ActiveNpc>>],
-        active: &ActivePlayer,
-    ) -> Vec<Vec<u8>> {
-        let tracked = active.player.build_area.npcs.iter();
-        let coord = active.player.pathing.coord;
-        let mut info = NpcInfo::new();
-        let mut known = 0usize;
-        let mut bodies = Vec::new();
-        loop {
-            info.updates.pos = 0;
-            info.bw.reset();
-            info.bw.pbit::<8>(&mut info.buf, known as i32);
-            for _ in 0..known {
-                info.bw.pbit::<1>(&mut info.buf, 0);
-            }
-            let first = known;
-            while known < tracked.len() {
-                let nid = tracked[known];
-                let other = npcs.get(nid as usize).and_then(Option::as_ref);
-                let len = other.map_or(1, |_| NpcRenderer::LOW_LEN + 16);
-                if !info.fits(NpcInfo::BITS_ADD + NpcInfo::BITS_END, len) {
-                    break;
-                }
-                let (ntype, x, z) = other.map_or((0, 0, 0), |n| {
-                    (
-                        n.npc.uid.id().int(),
-                        n.npc.pathing.coord.x() as i32 - coord.x() as i32,
-                        n.npc.pathing.coord.z() as i32 - coord.z() as i32,
-                    )
-                });
-                #[cfg(before_254)]
-                info.bw
-                    .pbit::<24>(&mut info.buf, ((nid as i32) << 11) | ntype);
-                #[cfg(since_254)]
-                info.bw
-                    .pbit::<25>(&mut info.buf, ((nid as i32) << 11) | ntype);
-                #[cfg(before_274)]
-                info.bw
-                    .pbit::<11>(&mut info.buf, ((x & 0x1F) << 6) | ((z & 0x1F) << 1) | 1);
-                #[cfg(since_274)]
-                info.bw
-                    .pbit::<12>(&mut info.buf, ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | 2 | 1);
-                match other {
-                    Some(other) => renderer.write_keyframe_block(
-                        &mut info.updates,
-                        nid,
-                        &other.npc.info,
-                        other.npc.pathing.coord,
-                    ),
-                    // Gone this tick: the live stream drops it next.
-                    None => info.updates.p1(0),
-                }
-                known += 1;
-            }
-            if info.updates.pos > 0 {
-                info.bw
-                    .pbit::<{ NpcInfo::BITS_END }>(&mut info.buf, MAX_NPCS as i32 - 1);
-                info.bw.finish(&mut info.buf);
-                info.buf.pdata(&info.updates.data, 0, info.updates.pos);
-            } else {
-                info.bw.finish(&mut info.buf);
-            }
-            bodies.push(info.buf.data[..info.buf.pos].to_vec());
-            // A body that couldn't fit even one more stops here rather than
-            // loop forever.
-            if known >= tracked.len() || known == first {
-                return bodies;
-            }
-        }
     }
 }
 
@@ -1635,7 +1425,6 @@ mod client_decode_tests {
             ignores: Vec::new(),
             #[cfg(since_647)]
             social: Default::default(),
-            watch: Box::default(),
             capture: None,
             pending_path: None,
             #[cfg(since_647)]

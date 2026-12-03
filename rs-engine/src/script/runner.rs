@@ -1,5 +1,4 @@
 use crate::active_player::{ActivePlayer, EnginePlayer};
-use crate::controls::DISABLED_MESSAGE;
 use crate::core::Engine;
 use rs_entity::{MODAL_MAIN, MODAL_NONE, NpcUid, PlayerUid};
 use rs_pack::cache::script::{Script, ScriptProvider};
@@ -143,15 +142,6 @@ impl Engine {
         let Some(subject) = subject else {
             return Err(ScriptError::NoSubject);
         };
-        // Only a fresh start: a suspended script resuming finishes, even
-        // under a kill switch put on since it began.
-        if let ScriptSubject::Player(uid) = subject
-            && state.execution == ExecutionState::Running
-            && self.switched_off(uid, &state.script)
-        {
-            self.reusable_script = Some(state);
-            return Ok(());
-        }
         let returned = match subject {
             ScriptSubject::Player(uid) => {
                 let protect = protect.unwrap_or(false);
@@ -165,19 +155,6 @@ impl Engine {
             self.reusable_script = Some(returned_state);
         }
         Ok(())
-    }
-
-    /// Whether a kill switch keeps player `uid` from starting `script`; if so,
-    /// they're told it's switched off.
-    #[inline]
-    fn switched_off(&mut self, uid: PlayerUid, script: &Script) -> bool {
-        if !self.controls.is_disabled(script.id) {
-            return false;
-        }
-        if let Some(active) = self.get_player_mut(uid.pid()) {
-            active.message_game(DISABLED_MESSAGE);
-        }
-        true
     }
 
     /// Builds a [`ScriptState`], reusing a pooled state's heap buffers when one
@@ -348,11 +325,6 @@ impl Engine {
             ScriptSubject::Npc(uid) => SubjectKind::Npc(*uid),
             ScriptSubject::Loc(_) | ScriptSubject::Obj(_) => SubjectKind::Other,
         };
-        if let SubjectKind::Player(uid) = kind
-            && self.switched_off(uid, &script)
-        {
-            return Ok(Ok(()));
-        }
 
         // Take the reusable state if available, otherwise allocate fresh.
         let state = if let Some(mut reusable) = self.reusable_script.take() {

@@ -9,8 +9,6 @@ use crate::handlers::op_common::{component, component_protected, require_held, t
 #[cfg(since_530)]
 use crate::handlers::op_common::{component_events, other_inv};
 #[cfg(before_647)]
-use crate::watch::Op;
-#[cfg(before_647)]
 use rs_pack::types::IfButtonType;
 #[cfg(before_647)]
 use rs_protocol::network::game::client::{
@@ -38,7 +36,6 @@ impl ClientGameHandler for IfButton {
         let com = self.com.into();
         #[cfg(since_530)]
         let com = self.com;
-        active.watch_button(com);
         handle(0, com, u16::MAX, TypeId::NULL, false, active)
     }
 }
@@ -53,9 +50,6 @@ macro_rules! impl_inv_button_handler {
                     let com = self.com.into();
                     #[cfg(since_530)]
                     let com = self.com;
-                    active.watch_op(Op::InvButton {
-                        op: $op, obj: self.obj, slot: self.slot, com,
-                    });
                     handle($op, com, self.slot, self.obj, false, active)
                 }
             }

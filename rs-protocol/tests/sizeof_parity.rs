@@ -568,6 +568,16 @@ fn sizeof_matches_encode_for_every_server_packet() {
             zone_z: 400,
         },
     );
+    #[cfg(since_377)]
+    check(
+        seen,
+        rebuild_region::RebuildRegion {
+            player_x: 3200,
+            player_z: 3200,
+            player_plane: 0,
+            templates: vec![None, Some(0), Some(0x3ff_ffff), None],
+        },
+    );
 
     // On-demand map streaming (225 only)
     #[cfg(rev = "225")]

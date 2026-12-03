@@ -96,7 +96,7 @@ impl Engine {
 
     #[inline(always)]
     fn process_player(&mut self, pid: u16) {
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         self.fall_forward(pid);
         let Some(active) = self.player_list.players[pid as usize].as_mut() else {
             return;

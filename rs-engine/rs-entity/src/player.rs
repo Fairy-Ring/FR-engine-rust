@@ -149,7 +149,7 @@ pub struct Player {
     pub temp_move_speed: Option<MoveSpeed>,
     #[cfg(since_647)]
     pub client_move_speed: Option<MoveSpeed>,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub region_entry: Option<CoordGrid>,
     pub move_request: bool,
     pub modal_state: u8,
@@ -318,7 +318,7 @@ impl Player {
             temp_move_speed: None,
             #[cfg(since_647)]
             client_move_speed: None,
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             region_entry: None,
             move_request: false,
             modal_state: MODAL_NONE,

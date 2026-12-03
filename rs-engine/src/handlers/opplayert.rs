@@ -5,7 +5,6 @@ use crate::handlers::op_common::transmitted_inv;
 use crate::handlers::op_common::{action_target, player_target_ok, spell_component_ok};
 #[cfg(since_647)]
 use crate::handlers::opplayeru;
-use crate::watch::{Target, Using};
 use rs_entity::InteractionTarget;
 use rs_protocol::network::game::client::opplayert::OpPlayerT;
 use rs_vm::ScriptError;
@@ -21,7 +20,6 @@ impl ClientGameHandler for OpPlayerT {
         if transmitted_inv(active, com).is_some() {
             return opplayeru::handle(self.pid, com, self.slot, self.obj.g2(), active);
         }
-        active.watch_use(Using::Spell(com), Target::Player(self.pid));
         if active.player.state.delayed {
             active.unset_map_flag();
             return Ok(());

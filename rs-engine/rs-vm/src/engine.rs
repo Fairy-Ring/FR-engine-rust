@@ -1,6 +1,6 @@
 #[cfg(since_647)]
 use crate::ControllerUid;
-#[cfg(since_530)]
+#[cfg(since_377)]
 use crate::RegionUid;
 use crate::session::ScriptInterface;
 use crate::state::{LocRef, NpcRef, ObjRef, QueuePriority, ScriptArgument, TimerPriority};
@@ -708,25 +708,25 @@ pub trait ScriptEngine {
     fn inarea(&self, area: TypeId, coord: CoordGrid) -> bool;
 
     /// The uid of the region covering `coord`.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_find(&self, coord: CoordGrid) -> Option<RegionUid>;
 
     /// Whether region `uid` still exists.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_exists(&self, uid: RegionUid) -> bool;
 
     /// The coord `x`, `z` tiles from region `uid`'s south-west corner on
     /// `level`.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_coord(&self, uid: RegionUid, level: i32, x: i32, z: i32) -> crate::Result<CoordGrid>;
 
     /// Takes a free region of `levels` levels and `east` x `north` zones.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_create(&mut self, levels: i32, east: i32, north: i32) -> crate::Result<RegionUid>;
 
     /// Copies the zone holding `source` onto region `uid`'s zone `east`,
     /// `north` on `level`, turned `rotation` quarter turns clockwise.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_set(
         &mut self,
         uid: RegionUid,
@@ -740,12 +740,12 @@ pub trait ScriptEngine {
     /// Sets where the players of region `uid` go when they leave it, and
     /// where one who left the game in it comes back, instead of the tile
     /// each came from.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_set_exit(&mut self, uid: RegionUid, exit: CoordGrid) -> crate::Result<()>;
 
     /// Whether something at `from` may be put at `to`: a tile of region
     /// space must be in a live region, the one `from` is in or `selected`.
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_allows(&self, from: CoordGrid, to: CoordGrid, selected: Option<RegionUid>) -> bool;
 
     /// Spawns controller `id` at `coord`, deleted after `duration` ticks

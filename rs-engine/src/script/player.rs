@@ -1,10 +1,10 @@
 use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::core::engine;
 use crate::counters::COUNTERS;
-#[cfg(since_530)]
+use crate::db_types::transfer;
+#[cfg(since_377)]
 use crate::region::REGION_X;
 use rs_cam::CamKind;
-use rs_db::transfer;
 use rs_entity::PlayerUid;
 use rs_entity::{InteractionTarget, MoveSpeed, ObjSerial};
 use rs_grid::CoordGrid;
@@ -564,7 +564,7 @@ impl ScriptPlayer for ActivePlayer {
     fn afk_event(&mut self) -> bool {
         let ready = self.player.afk_event_ready;
         self.player.afk_event_ready = false;
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         if self.player.pathing.coord.x() >= REGION_X {
             return false;
         }

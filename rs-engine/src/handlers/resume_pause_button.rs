@@ -3,7 +3,6 @@ use crate::core::engine_mut;
 use crate::handlers::ClientGameHandler;
 #[cfg(since_530)]
 use crate::handlers::op_common::component_events;
-use crate::watch::Op;
 use rs_protocol::network::game::client::resume_pause_button::ResumePauseButton;
 use rs_vm::ScriptError;
 use rs_vm::state::ExecutionState;
@@ -37,8 +36,6 @@ use rs_vm::subject::ScriptSubject;
 /// **Calls:** `engine_mut().run_script_by_state`
 impl ClientGameHandler for ResumePauseButton {
     fn handle(self, active: &mut ActivePlayer) -> Result<(), ScriptError> {
-        active.watch_op(Op::Other);
-        active.watch_note("Click here to continue");
         #[cfg(before_530)]
         {
             active.player.last_com = Some(self.com.into());

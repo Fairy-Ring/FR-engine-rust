@@ -2,7 +2,6 @@ use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::core::engine;
 use crate::handlers::ClientGameHandler;
 use crate::handlers::op_common::{action_target, in_build_area, spell_component_ok};
-use crate::watch::{Target, Using};
 use rs_entity::InteractionTarget;
 use rs_grid::CoordGrid;
 use rs_protocol::network::game::client::apcoordt::ApCoordT;
@@ -11,13 +10,6 @@ use rs_vm::trigger::ServerTriggerType;
 
 impl ClientGameHandler for ApCoordT {
     fn handle(self, active: &mut ActivePlayer) -> Result<(), ScriptError> {
-        active.watch_use(
-            Using::Spell(self.com),
-            Target::Coord {
-                x: self.x,
-                z: self.z,
-            },
-        );
         // A source holding an obj is an item, and no item is aimed at a tile:
         // the backpack can't target one.
         #[cfg(since_647)]

@@ -152,9 +152,9 @@ pub struct BuildArea {
     pub skipping: Box<[u64; MAX_PLAYERS >> 6]>,
     #[cfg(since_647)]
     pub locals: Box<[u64; MAX_PLAYERS >> 6]>,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub rebuild: bool,
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     pub dynamic: bool,
 }
 
@@ -194,9 +194,9 @@ impl BuildArea {
             skipping: Box::new([0; MAX_PLAYERS >> 6]),
             #[cfg(since_647)]
             locals: Box::new([0; MAX_PLAYERS >> 6]),
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             rebuild: false,
-            #[cfg(since_530)]
+            #[cfg(since_377)]
             dynamic: false,
         }
     }
@@ -248,7 +248,7 @@ impl BuildArea {
         {
             self.loading = false;
         }
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         {
             self.rebuild = false;
             self.dynamic = false;
