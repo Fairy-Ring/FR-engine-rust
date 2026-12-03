@@ -1306,7 +1306,7 @@ impl NpcInfo {
         #[cfg(before_254)]
         self.bw
             .pbit::<24>(&mut self.buf, ((nid as i32) << 11) | (ntype as i32));
-        #[cfg(all(since_254, before_530))]
+        #[cfg(all(since_254, before_274))]
         self.bw
             .pbit::<25>(&mut self.buf, ((nid as i32) << 11) | (ntype as i32));
         #[cfg(before_274)]
@@ -1462,6 +1462,65 @@ mod movement_wire_tests {
         assert_eq!(bits(&block.buf.data, &mut pos, 1), 1, "block info");
         assert_eq!(bits(&block.buf.data, &mut pos, 2), 0, "block op");
         assert_eq!(pos, 3);
+    }
+
+    #[test]
+    #[cfg(all(since_274, before_530))]
+    fn npc_add_bits_match_client_377() {
+        use crate::clients::client_game::create_io;
+        use rs_crypto::isaac::IsaacPair;
+        use rs_entity::{Player, PlayerUid};
+        use rs_info::EntityMasks;
+        use rs_var::VarSet;
+        use rs_ver::TypeId;
+
+        let here = CoordGrid::new(3222, 0, 3218);
+        let player = Player::new(
+            PlayerUid::new("observer".into(), 1),
+            here,
+            VarSet::new([].into_iter()),
+            false,
+        );
+        let mut active = ActivePlayer {
+            player,
+            handle: Box::new(create_io(IsaacPair::new(&[0; 4], &[0; 4])).handle),
+            buffered: Packet::new(0),
+            buffered_starts: Vec::new(),
+            client_limit: 0,
+            user_limit: 0,
+            restricted_limit: 0,
+            remote_ip: None,
+            muted_until: None,
+            unread_messages: 0,
+            last_report: None,
+            last_social: None,
+            friends: Vec::new(),
+            ignores: Vec::new(),
+            capture: None,
+            pending_path: None,
+        };
+
+        let mut renderer = NpcRenderer::new();
+        let mut info = NpcInfo::new();
+        let coord = CoordGrid::new(here.x() - 3, 0, here.z() + 5);
+        let mut npc = Npc::new(TypeId::new(2796), 77, coord, 1, VarSet::new([].into_iter()));
+        npc.pathing.tele = false;
+        npc.pathing.jump = true;
+        renderer.cache_low(77, &EntityMasks::new(), coord, 1);
+        info.add(&mut renderer, &mut active, 77, NpcSnapshot::new(&npc, 0));
+        info.bw.finish(&mut info.buf);
+
+        let b = &info.buf.data[..info.buf.pos];
+        let mut pos = 0;
+        assert_eq!(bits(b, &mut pos, 14), 77, "nid");
+        assert_eq!(bits(b, &mut pos, 1), 1, "update flag");
+        assert_eq!(bits(b, &mut pos, 5), 5, "dz");
+        assert_eq!(bits(b, &mut pos, 5), 32 - 3, "dx");
+        assert_eq!(bits(b, &mut pos, 1), 1, "jump");
+        assert_eq!(bits(b, &mut pos, 13), 2796, "ntype");
+        assert_eq!(pos, NpcInfo::BITS_ADD);
+        assert_eq!(info.buf.pos, 5, "39 bits must pack into exactly 5 bytes");
+        assert!(active.player.build_area.npcs.contains(77));
     }
 }
 
