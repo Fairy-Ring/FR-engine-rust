@@ -2,6 +2,8 @@
 use crate::active_player::hit_type;
 use crate::core::{Engine, engine, engine_mut};
 use crate::phases::shared::EntityId;
+#[cfg(rev = "377")]
+use rs_entity::player::MoveSpeed;
 use rs_entity::{EntityLifeTime, Npc, NpcUid};
 use rs_grid::CoordGrid;
 use rs_info::FocusKind;
@@ -365,6 +367,6 @@ impl ActiveNpc {
     pub(crate) fn telejump(&mut self, coord: CoordGrid) {
         self.tele(coord);
         self.npc.pathing.jump = true;
-        self.npc.pathing.clear_waypoints();
+        self.npc.pathing.move_speed = MoveSpeed::Instant;
     }
 }

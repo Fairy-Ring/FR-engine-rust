@@ -272,8 +272,8 @@ impl Npc {
     /// hero points and script queues, sets the teleport flag, and clears revert state.
     ///
     /// When `respawn` is `false`, performs a per-tick reset: clears info masks, walk
-    /// step, directions, steps taken, protect flag, and ap_range_called. Also updates
-    /// the face entity.
+    /// step, directions, steps taken, protect flag, and ap_range_called. Also resets
+    /// instant movement to walking and updates the face entity.
     ///
     /// # Arguments
     /// * `respawn` - `true` for a full respawn reset, `false` for a per-tick reset.
@@ -297,6 +297,9 @@ impl Npc {
         } else {
             self.info.reset();
             self.pathing.reset();
+            if self.pathing.move_speed == MoveSpeed::Instant {
+                self.pathing.move_speed = MoveSpeed::Walk;
+            }
             if self.state.protect {
                 self.state.protect = false;
             }

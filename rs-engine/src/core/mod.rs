@@ -55,7 +55,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
-use tracing::info;
+use tracing::{info, warn};
 use watch::{Sender, channel};
 
 /// Returns an immutable reference to the global [`Engine`] singleton.
@@ -249,6 +249,7 @@ impl Engine {
     ///   rev 647, its multimap zones `Multi`, in rs-pathfinder's zone flags.
     /// - Calls [`GameMap::load`] to populate the zone map with static locs, objs, and NPC spawn points.
     /// - Spawns all static NPCs via [`Engine::add_npc`], queueing their `ai_spawn` scripts.
+    /// - Runs the public-test startup procedure after static spawns when enabled.
     /// - Registers all VM opcodes via `register_ops`.
     ///
     /// # Call Stack
@@ -260,6 +261,7 @@ impl Engine {
         members: bool,
         multi_xp: u8,
         client_pathfinder: bool,
+        public_test: bool,
         new_player_rx: UnboundedReceiver<LoginRequest>,
         scripts: ScriptProvider,
         cache: Arc<CacheStore>,
@@ -318,7 +320,7 @@ impl Engine {
             cycle_date_ms: date_origin_ms,
             members,
             tutorial_skip: false,
-            public_test: false,
+            public_test,
             transmit_all_varps: false,
             multi_xp,
             client_pathfinder,
@@ -380,6 +382,20 @@ impl Engine {
         };
         for npc in spawned_npcs {
             engine.add_npc(npc);
+        }
+        if public_test {
+            let name = "[proc,world_startup_public_test]";
+            if let Some(script) = engine.scripts.get_by_name(name).cloned() {
+                info!("NODE_PUBLIC_TEST enabled: running {name}");
+                let mut state = engine.build_state(script, None, None, None);
+                let result = engine.runescript_vm_execute(&mut state);
+                if result != ExecutionState::Finished {
+                    warn!(?result, "{name} did not finish");
+                }
+                engine.reusable_script = Some(state);
+            } else {
+                warn!("NODE_PUBLIC_TEST enabled but {name} is not packed");
+            }
         }
 
         (engine, clock_rate_rx)

@@ -2,6 +2,7 @@ use super::register_ops;
 use crate::active_npc::ActiveNpc;
 use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::clients::client_game::create_io;
+use crate::core::CycleResult;
 use crate::core::{Engine, with_engine};
 use crate::info::NpcSnapshot;
 use rs_crypto::isaac::IsaacPair;
@@ -17,11 +18,12 @@ use rs_pack::cache::provider::{CacheType, TypeProvider};
 use rs_pack::cache::script::{Script, ScriptInfo, ScriptProvider};
 use rs_pack::cache::varp::VarPlayerTypeRaw;
 use rs_pack::cache::wordenc::WordEncProvider;
+use rs_pack::types::NpcMode;
 use rs_var::VarSet;
 use rs_ver::TypeId;
 use rs_vm::state::{ExecutionState, ScriptState};
 use rs_vm::subject::ScriptSubject;
-use runec::opcodes::{COMMANDS_377, POP_VARP, RETURN};
+use runec::opcodes::{COMMANDS_377, NPC_ADD, POP_VARP, PUSH_CONSTANT_INT, RETURN};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
@@ -40,6 +42,7 @@ fn every_377_command_has_a_handler() {
 fn every_compiled_content_instruction_has_a_handler() {
     let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     if !content.is_dir() {
+        eprintln!("SKIP: sibling FR-content is absent; compiled opcode coverage was not checked");
         return;
     }
     // The packer compiles script.dat and script.idx in memory and stages
@@ -86,6 +89,17 @@ fn script(id: i32, instructions: &[(u16, i32)]) -> Arc<Script> {
 }
 
 fn fixture_engine() -> Engine {
+    fixture_engine_with_scripts(
+        false,
+        ScriptProvider {
+            names: Default::default(),
+            scripts: Box::new([Some(script(0, &[(RETURN, 0)]))]),
+            lookups: Default::default(),
+        },
+    )
+}
+
+fn fixture_engine_with_scripts(public_test: bool, scripts: ScriptProvider) -> Engine {
     let id = TypeId::new(0);
     let mut obj = ObjTypeRaw::new(id);
     obj.op = Some(Box::new([
@@ -96,6 +110,8 @@ fn fixture_engine() -> Engine {
         Some("Inspect".into()),
     ]));
     obj.iop = Some(Box::new([Some("Use".into()), None, None, None, None]));
+    let mut npc = NpcTypeRaw::new(id);
+    npc.defaultmode = NpcMode::None;
     let hidden_varp = VarPlayerTypeRaw::new(id);
     let mut visible_varp = VarPlayerTypeRaw::new(TypeId::new(1));
     visible_varp.transmit = true;
@@ -129,7 +145,7 @@ fn fixture_engine() -> Engine {
         mesanims: Default::default(),
         npcs: TypeProvider {
             debugnames: Default::default(),
-            types: Box::new([NpcTypeRaw::new(id).into()]),
+            types: Box::new([npc.into()]),
         },
         params: Default::default(),
         seqs: Default::default(),
@@ -160,15 +176,11 @@ fn fixture_engine() -> Engine {
         multimap: Default::default(),
         freemap: Default::default(),
     };
-    let scripts = ScriptProvider {
-        names: Default::default(),
-        scripts: Box::new([Some(script(0, &[(RETURN, 0)]))]),
-        lookups: Default::default(),
-    };
     Engine::new(
         false,
         1,
         false,
+        public_test,
         mpsc::unbounded_channel().1,
         scripts,
         Arc::new(cache),
@@ -282,15 +294,17 @@ fn interface_ops_encode_the_377_packets() {
 }
 
 #[test]
-fn npc_telejump_moves_the_selected_npc_and_clears_its_path() {
+fn npc_telejump_preserves_the_selected_npcs_path_until_the_next_tick() {
     let mut engine = fixture_engine();
+    // The fixture has no free-to-play zone flags.
+    engine.members = true;
     let old = CoordGrid::new(1239, 0, 1200);
     let dest = [CoordGrid::new(1240, 0, 1200), CoordGrid::new(1232, 1, 1208)];
     for coord in [old, dest[0], dest[1]] {
         rsmod::allocate_if_absent(coord.x(), coord.z(), coord.y());
     }
     let npcs = [0, 1].map(|_| {
-        let mut npc = ActiveNpc::new(
+        let npc = ActiveNpc::new(
             TypeId::new(0),
             0,
             old,
@@ -298,10 +312,17 @@ fn npc_telejump_moves_the_selected_npc_and_clears_its_path() {
             VarSet::new([].into_iter()),
             &engine.cache,
         );
-        npc.npc.pathing.queue_waypoint(old);
         engine.add_npc(npc).unwrap()
     });
     for (operand, coord) in dest.into_iter().enumerate() {
+        let nid = npcs[operand].nid();
+        let waypoint = CoordGrid::new(coord.x() + 1, coord.y(), coord.z());
+        engine
+            .get_npc_mut(nid)
+            .unwrap()
+            .npc
+            .pathing
+            .queue_waypoint(waypoint);
         let mut s = state(
             2542,
             operand as i32,
@@ -313,12 +334,11 @@ fn npc_telejump_moves_the_selected_npc_and_clears_its_path() {
             engine.runescript_vm_execute(&mut s),
             ExecutionState::Finished
         );
-        let nid = npcs[operand].nid();
         let npc = &engine.get_npc(nid).unwrap().npc;
         assert_eq!(npc.pathing.coord, coord);
         assert_eq!(npc.pathing.presence, coord);
         assert!(npc.pathing.tele && npc.pathing.jump);
-        assert_eq!(npc.pathing.waypoints.index, -1);
+        assert_eq!(npc.pathing.waypoints.get(0), Some(&waypoint));
         assert!(NpcSnapshot::new(npc, 0).should_remove(coord, coord.y(), 15));
         assert!(
             engine
@@ -342,6 +362,15 @@ fn npc_telejump_moves_the_selected_npc_and_clears_its_path() {
                 old
             );
         }
+
+        assert!(matches!(engine.cycle(), CycleResult::Continue));
+        let npc = &engine.get_npc(nid).unwrap().npc;
+        assert_eq!(npc.pathing.coord, coord, "must not walk on the jump tick");
+        assert!(npc.pathing.has_waypoints());
+        assert_eq!(npc.pathing.waypoints.get(0), Some(&waypoint));
+
+        assert!(matches!(engine.cycle(), CycleResult::Continue));
+        assert_eq!(engine.get_npc(nid).unwrap().npc.pathing.coord, waypoint);
     }
     let mut s = state(
         2542,
@@ -354,6 +383,38 @@ fn npc_telejump_moves_the_selected_npc_and_clears_its_path() {
         engine.runescript_vm_execute(&mut s),
         ExecutionState::Aborted
     );
+}
+
+#[test]
+fn public_test_startup_spawns_only_when_enabled() {
+    let coord = CoordGrid::new(1264, 0, 1200);
+    rsmod::allocate_if_absent(coord.x(), coord.z(), coord.y());
+    for public_test in [false, true] {
+        let proc = script(
+            0,
+            &[
+                (PUSH_CONSTANT_INT, coord.packed() as i32),
+                (PUSH_CONSTANT_INT, 0),
+                (PUSH_CONSTANT_INT, 10),
+                (NPC_ADD, 0),
+                (RETURN, 0),
+            ],
+        );
+        let mut engine = fixture_engine_with_scripts(
+            public_test,
+            ScriptProvider {
+                names: [("[proc,world_startup_public_test]".into(), 0)]
+                    .into_iter()
+                    .collect(),
+                scripts: Box::new([Some(proc)]),
+                lookups: Default::default(),
+            },
+        );
+        let expected = public_test.then_some(coord);
+        assert_eq!(engine.get_npc(0).map(|npc| npc.npc.pathing.coord), expected);
+        assert!(matches!(engine.cycle(), CycleResult::Continue));
+        assert_eq!(engine.npc_list.count(), usize::from(public_test));
+    }
 }
 
 #[test]

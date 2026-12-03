@@ -82,8 +82,8 @@ fn load_engine_inner(pack_cache: bool, compile_tests: bool) -> anyhow::Result<En
     let (_ether_tx, ether_rx) = mpsc::unbounded_channel();
     let (_db_tx, db_rx) = mpsc::unbounded_channel();
     let (mut engine, _clock) = Engine::new(
-        true, 1, false, login_rx, scripts, cache, cache_ptr, layout, stats_tx, reload_tx, 10, None,
-        ether_rx, None, db_rx,
+        true, 1, false, false, login_rx, scripts, cache, cache_ptr, layout, stats_tx, reload_tx,
+        10, None, ether_rx, None, db_rx,
     );
     engine.harness_enable_tests();
     // RS_TEST_SEED starts the engine's random elsewhere, to check a test leans on no one roll.

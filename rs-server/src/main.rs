@@ -279,6 +279,7 @@ async fn main() -> Result<()> {
         args.members,
         args.multi_xp,
         args.client_pathfinder,
+        args.public_test,
         new_player_rx,
         scripts,
         cache.clone(),
@@ -291,7 +292,6 @@ async fn main() -> Result<()> {
         db_resp_rx,
     );
     engine.tutorial_skip = args.tutorial_skip;
-    engine.public_test = args.public_test;
     engine.transmit_all_varps = args.transmit_all_varps;
     engine.set_pathfinder_threads(args.pathfinder_threads as usize)?;
     if let Some(isolation) = args.staff_isolation {
