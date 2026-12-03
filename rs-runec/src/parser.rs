@@ -2183,8 +2183,10 @@ impl Parser {
         if parts.len() == 1 {
             match &parts[0] {
                 StringPart::Literal(s) => return Expr::StringLiteral(s.clone()),
-                // Single expression part (e.g., "<oc_name($obj)>") needs no JoinString.
-                StringPart::Expr(e) => return e.clone(),
+                // Bare names must keep interpolation context even on their own.
+                // Other single expressions need no JoinString.
+                StringPart::Expr(e) if !matches!(e, Expr::Identifier(_)) => return e.clone(),
+                StringPart::Expr(_) => {}
             }
         }
 

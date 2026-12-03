@@ -908,21 +908,16 @@ impl ScriptState {
     ///
     /// The bottom-most of the `count` strings becomes the destination; all
     /// strings above it are appended in order, then the stack pointer is
-    /// adjusted so only the concatenated result remains. If `count` is 0 or 1
-    /// this is a no-op.
+    /// adjusted so only the concatenated result remains. A count of 0 is a no-op.
     ///
     /// # Arguments
     ///
     /// * `count` - The number of strings from the top of the stack to join.
     ///
-    /// # Safety
+    /// # Errors
     ///
-    /// Takes the joined slots unchecked. `count` must not exceed `ssp`; only
-    /// `debug_assert!` guards are present.
-    ///
-    /// # Panics
-    ///
-    /// In debug builds, panics if `count` exceeds the current stack depth.
+    /// Returns [`ScriptError::StackUnderflow`] if there are fewer than `count`
+    /// strings on the stack.
     ///
     /// # Side Effects
     ///
@@ -931,23 +926,20 @@ impl ScriptState {
     ///
     /// **Called by:** `JoinString` in `ops::core` and `APPEND` in `ops::string`.
     #[inline(always)]
-    pub(crate) fn join_strings(&mut self, count: usize) {
-        debug_assert!(
-            count <= self.ssp as usize,
-            "join_strings: count exceeds stack"
-        );
-        if count <= 1 {
-            return;
-        }
+    pub(crate) fn join_strings(&mut self, count: usize) -> Result<(), ScriptError> {
         let end = self.ssp as usize;
-        let start = end - count;
-        let slots = unsafe { self.string_stack.get_unchecked_mut(start..end) };
+        let start = end.checked_sub(count).ok_or(ScriptError::StackUnderflow)?;
+        let slots = self
+            .string_stack
+            .get_mut(start..end)
+            .ok_or(ScriptError::StackUnderflow)?;
         if let Some((dst, rest)) = slots.split_first_mut() {
             for src in rest {
                 dst.push_str(src);
             }
+            self.ssp = (start + 1) as i32;
         }
-        self.ssp = (start + 1) as i32;
+        Ok(())
     }
 
     /// Peeks at a string on the stack without popping it.
@@ -1472,7 +1464,7 @@ mod tests {
             s.drop_strings(1);
             s.push_string("old left");
             s.push_string("old right");
-            s.join_strings(2);
+            s.join_strings(2).unwrap();
 
             s.reset(
                 Arc::clone(script),
@@ -1484,12 +1476,34 @@ mod tests {
             assert_eq!(s.ssp, 0);
             s.push_string("new ");
             s.push_string_local(0);
-            s.join_strings(2);
+            s.join_strings(2).unwrap();
             assert_eq!(s.peek_string(0), format!("new {text}"));
             s.drop_strings(1);
             s.push_string(text);
             assert_eq!(s.pop_string(), text);
             assert_eq!(s.ssp, 0);
         }
+    }
+
+    #[test]
+    fn join_strings_rejects_underflow_without_consuming_values() {
+        let mut s = state();
+        s.join_strings(0).unwrap();
+        assert!(matches!(
+            s.join_strings(1),
+            Err(ScriptError::StackUnderflow)
+        ));
+        s.push_string("first");
+        for count in [2, usize::MAX] {
+            assert!(matches!(
+                s.join_strings(count),
+                Err(ScriptError::StackUnderflow)
+            ));
+            assert_eq!(s.peek_string(0), "first");
+            assert_eq!(s.ssp, 1);
+        }
+        s.push_string(" second");
+        s.join_strings(2).unwrap();
+        assert_eq!(s.pop_string(), "first second");
     }
 }

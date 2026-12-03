@@ -61,6 +61,39 @@ fn enqueue(
     player.queue(script_id, priority, delay, args)
 }
 
+fn pop_vararg_queue(
+    s: &mut ScriptState,
+    priority: QueuePriority,
+) -> Result<(i32, u16, Vec<ScriptArgument>)> {
+    let mut args = s.pop_script_args();
+    let delay = if priority == QueuePriority::Long {
+        args.insert(0, ScriptArgument::Int(s.pop_int()));
+        s.pop_int() as u16
+    } else {
+        s.pop_int_as::<u16>()?
+    };
+    Ok((s.pop_int(), delay, args))
+}
+
+fn enqueue_vararg<E: ScriptEngine + 'static>(
+    s: &mut ScriptState,
+    player: &mut E::Player,
+    priority: QueuePriority,
+) -> Result<()> {
+    let (script_id, delay, args) = pop_vararg_queue(s, priority)?;
+    let script = engine::<E>()
+        .get_script(script_id)
+        .ok_or(ScriptError::ScriptNotFound(script_id))?;
+    enqueue(
+        player,
+        queue_source(s),
+        script.id,
+        priority,
+        delay,
+        Some(args),
+    )
+}
+
 /// Registers player-related opcodes covering stats, UI interfaces, movement,
 /// combat, queues, timers, and player lookups.
 ///
@@ -570,14 +603,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
 
         // 2060
         active_player_mut!(m, LONGQUEUEVARARG => |s, player| {
-            let args = s.pop_script_args();
-            let logout_action = s.pop_int();
-            let delay = s.pop_int();
-            let script = pop_script::<E>(s)?;
-            let mut queue_args = Vec::with_capacity(args.len() + 1);
-            queue_args.push(ScriptArgument::Int(logout_action));
-            queue_args.extend(args);
-            enqueue(player, queue_source(s), script.id, QueuePriority::Long, delay as u16, Some(queue_args))?;
+            enqueue_vararg::<E>(s, player, QueuePriority::Long)?;
         });
 
         // 2061
@@ -1179,10 +1205,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
 
         // 2093
         active_player_mut!(m, QUEUEVARARG => |s, player| {
-            let args = s.pop_script_args();
-            let delay = s.pop_int_as::<u16>()?;
-            let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Normal, delay, Some(args))?;
+            enqueue_vararg::<E>(s, player, QueuePriority::Normal)?;
         });
 
         // 2094
@@ -1390,10 +1413,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
         // 2118
         // https://x.com/JagexAsh/status/1698973910048403797
         active_player_mut!(m, STRONGQUEUEVARARG => |s, player| {
-            let args = s.pop_script_args();
-            let delay = s.pop_int_as::<u16>()?;
-            let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Strong, delay, Some(args))?;
+            enqueue_vararg::<E>(s, player, QueuePriority::Strong)?;
         });
 
         // 2119
@@ -1464,10 +1484,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
         // 2130
         // https://x.com/JagexAsh/status/1698973910048403797
         active_player_mut!(m, WEAKQUEUEVARARG => |s, player| {
-            let args = s.pop_script_args();
-            let delay = s.pop_int_as::<u16>()?;
-            let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Weak, delay, Some(args))?;
+            enqueue_vararg::<E>(s, player, QueuePriority::Weak)?;
         });
 
         // 2131
@@ -1693,5 +1710,105 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
                 .map_err(|_| ScriptError::Runtime(format!("Invalid vorbis: {sound}")))?;
             player.sound_vorbis(sound, loops, delay, volume, rate);
         });
+    }
+}
+
+#[cfg(all(test, rev = "377"))]
+mod tests {
+    use super::*;
+    use crate::session::HostKind;
+    use rs_pack::cache::script::{Script, ScriptInfo};
+    use std::sync::Arc;
+
+    type Request = (bool, QueuePriority, i32, u16, Vec<ScriptArgument>);
+
+    struct QueueHost;
+
+    impl HostKind for QueueHost {
+        type Host<'a> = Vec<Request>;
+    }
+
+    #[test]
+    fn wire_vararg_queues_decode_target_delay_and_mixed_arguments() {
+        let mut ops = OpsRegistry::<QueueHost>::new();
+        macro_rules! capture {
+            ($opcode:ident, $priority:ident) => {
+                ops.insert($opcode, |s, requests| {
+                    let priority = QueuePriority::$priority;
+                    let (id, delay, args) = pop_vararg_queue(s, priority)?;
+                    requests.push((s.int_operand() != 0, priority, id, delay, args));
+                    Ok(())
+                });
+            };
+        }
+        capture!(QUEUEVARARG, Normal);
+        capture!(WEAKQUEUEVARARG, Weak);
+        capture!(STRONGQUEUEVARARG, Strong);
+        capture!(LONGQUEUEVARARG, Long);
+        none!(ops, RETURN => |s| {
+            s.execution = ExecutionState::Finished;
+        });
+        ops.remap_377();
+
+        for (wire, priority) in [
+            (2099, QueuePriority::Normal),
+            (2137, QueuePriority::Weak),
+            (2125, QueuePriority::Strong),
+            (2064, QueuePriority::Long),
+        ] {
+            for secondary in [false, true] {
+                let script = Arc::new(Script {
+                    id: 0,
+                    int_arg_count: 0,
+                    string_arg_count: 0,
+                    int_local_count: 0,
+                    string_local_count: 0,
+                    opcodes: Box::new([wire, RETURN]),
+                    int_operands: Box::new([i32::from(secondary), 0]),
+                    strings: Box::new([]),
+                    switch_tables: Box::new([]),
+                    info: ScriptInfo {
+                        name: "vararg_queue".into(),
+                        path: "".into(),
+                        lookup: -1,
+                        params: Box::new([]),
+                        pcs: Box::new([]),
+                        lines: Box::new([]),
+                    },
+                });
+                let mut s = ScriptState::init(script, None, None, None);
+                s.push_int(88);
+                s.push_int(17);
+                if priority == QueuePriority::Long {
+                    s.push_int(3);
+                }
+                s.push_int(-42);
+                s.push_string("step");
+                s.push_int(31461912);
+                s.push_string("isc");
+
+                let mut requests = Vec::new();
+                crate::vm::run(&mut s, &ops, &mut requests).unwrap();
+                assert_eq!((s.isp, s.ssp), (0, 0));
+                let [(target, actual_priority, id, delay, args)] = requests.as_slice() else {
+                    panic!("expected one enqueue, got {requests:?}");
+                };
+                assert_eq!(
+                    (*target, *actual_priority, *id, *delay),
+                    (secondary, priority, 88, 17)
+                );
+                let args = if priority == QueuePriority::Long {
+                    assert!(matches!(args.first(), Some(ScriptArgument::Int(3))));
+                    &args[1..]
+                } else {
+                    args
+                };
+                assert!(matches!(
+                    args,
+                    [ScriptArgument::Int(-42), ScriptArgument::String(text), ScriptArgument::Int(31461912)]
+                        if text == "step"
+                ));
+            }
+        }
     }
 }

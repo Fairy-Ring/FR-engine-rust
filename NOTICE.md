@@ -15,3 +15,4 @@
 
 3. **RustCityRS / `rs-runec` (MIT License; Neptune-derived components under `LICENSE.neptune`):**
    - Vendored from `RustCityRS/rs-compiler` at commit `e6cd8f97`, with `LICENSE.md` and `LICENSE.neptune` preserved in `rs-runec/`.
+   - The vendored compiler includes Fairy Ring's revision-377 changes.

@@ -664,13 +664,16 @@ pub fn opcode(command: &str) -> Option<u16> {
 }
 
 /// Revision 377 addresses the secondary entity in the operand, not the opcode.
-/// The `*` declarations likewise share their fixed-arity command's wire slot.
+/// Starred queue declarations use their own vararg instructions.
 pub fn opcode_377(command: &str) -> Option<u16> {
     let command = command.strip_prefix('.').unwrap_or(command);
-    let command = command.strip_suffix('*').unwrap_or(command);
     let command = match command {
         "push_varpbit" => "push_varbit",
         "pop_varpbit" => "pop_varbit",
+        "longqueue*" => "longqueuevararg",
+        "queue*" => "queuevararg",
+        "strongqueue*" => "strongqueuevararg",
+        "weakqueue*" => "weakqueuevararg",
         command => command,
     };
     COMMANDS_377

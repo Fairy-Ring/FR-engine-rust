@@ -1237,8 +1237,19 @@ impl<'a> Compiler<'a> {
         locals: &mut SymbolTable,
         type_hint: Option<Type>,
     ) {
+        self.compile_expr_in_context(expr, out, locals, type_hint, false);
+    }
+
+    fn compile_expr_in_context(
+        &mut self,
+        expr: &Expr,
+        out: &mut CompiledScript,
+        locals: &mut SymbolTable,
+        type_hint: Option<Type>,
+        in_interpolation: bool,
+    ) {
         let start = out.len();
-        self.compile_expr_hinted_inner(expr, out, locals, type_hint);
+        self.compile_expr_hinted_inner(expr, out, locals, type_hint, in_interpolation);
         self.trace_expression(expr, start, out, locals);
     }
 
@@ -1402,6 +1413,7 @@ impl<'a> Compiler<'a> {
         out: &mut CompiledScript,
         locals: &mut SymbolTable,
         type_hint: Option<Type>,
+        in_interpolation: bool,
     ) {
         match expr {
             Expr::IntLiteral(n) => {
@@ -1649,6 +1661,10 @@ impl<'a> Compiler<'a> {
                             .or_else(|| self.registry.script_id(name))
                         {
                             out.push(Instruction::push_int(script_id));
+                        } else if in_interpolation {
+                            // FR emits unresolved bare interpolation names as text
+                            // without the surrounding angle brackets.
+                            out.push_string(name.clone());
                         } else {
                             out.push(Instruction::push_int(-1));
                         }
@@ -2030,12 +2046,14 @@ impl<'a> Compiler<'a> {
                             count += 1;
                         }
                         StringPart::Expr(e) => {
-                            self.compile_expr(e, out, locals);
+                            self.compile_expr_in_context(e, out, locals, None, true);
                             count += 1;
                         }
                     }
                 }
-                out.push(Instruction::join_string(count));
+                if count != 1 {
+                    out.push(Instruction::join_string(count));
+                }
             }
 
             Expr::Tuple(values) => {
@@ -2301,10 +2319,8 @@ impl<'a> Compiler<'a> {
         match expr {
             Expr::StringLiteral(_) | Expr::JoinedString { .. } => 's',
             Expr::LongLiteral(_) => 'l',
-            Expr::IntLiteral(_)
-            | Expr::BoolLiteral(_)
-            | Expr::CoordLiteral(_)
-            | Expr::CharLiteral(_) => 'i',
+            Expr::CoordLiteral(_) => 'c',
+            Expr::IntLiteral(_) | Expr::BoolLiteral(_) | Expr::CharLiteral(_) => 'i',
             Expr::LocalVar(name, _) | Expr::ArrayAccess { name, .. } => {
                 if let Some(sym) = locals.lookup(name) {
                     match &sym.kind {
@@ -2621,6 +2637,183 @@ impl<'a> Compiler<'a> {
 mod tests {
     use super::*;
     use crate::types::Type;
+
+    fn compile_fixture(source: &str, registry: &SymbolRegistry) -> CompiledScript {
+        let path = std::path::PathBuf::from("fixture.rs2");
+        let tokens = crate::lexer::Lexer::new(source, &path).tokenize().unwrap();
+        let file = Parser::new(tokens, &path).parse().unwrap();
+        let [script] = file.scripts.as_slice() else {
+            panic!("expected one script");
+        };
+        let mut compiler = Compiler::new(registry);
+        compiler.implicit_return = false;
+        let compiled = compiler.compile_script(script);
+        assert!(compiler.errors.is_empty(), "{:?}", compiler.errors);
+        compiled
+    }
+
+    #[test]
+    fn compiles_377_starred_queues_with_distinct_opcodes_and_target_bits() {
+        use crate::opcodes::opcode_377;
+
+        for (name, wire, fixed, delay_args) in [
+            ("queue", 2099, 2098, "7"),
+            ("weakqueue", 2137, 2136, "7"),
+            ("strongqueue", 2125, 2124, "7"),
+            ("longqueue", 2064, 2063, "7, 2"),
+        ] {
+            let mut registry = SymbolRegistry::new();
+            let queue = registry.register_script("work".into(), "queue".into(), vec![], vec![]);
+            assert_eq!(opcode_377(name), Some(fixed));
+            let starred = format!("{name}*");
+            let secondary = format!(".{starred}");
+            let mut params = vec![Type::Queue, Type::Int];
+            if name == "longqueue" {
+                params.push(Type::Int);
+            }
+            registry.register_command(
+                starred.clone(),
+                opcode_377(&starred).unwrap().into(),
+                params,
+                vec![],
+            );
+            for (cmd, operand) in [(&starred, 0), (&secondary, 1)] {
+                assert_eq!(opcode_377(cmd), Some(wire));
+                let source = format!(
+                    "[proc,enqueue]\n{cmd}(work, {delay_args})(42, \"step\", 0_29_72_56_24);\nreturn;"
+                );
+                let script = compile_fixture(&source, &registry);
+                let code: Vec<_> = script
+                    .instructions
+                    .iter()
+                    .filter(|inst| inst.opcode != Opcode::LineNumber)
+                    .collect();
+                assert!(matches!(code[0].operand, Operand::Int(id) if id == queue));
+                let [descriptor, call, ret] = code[code.len() - 3..] else {
+                    panic!("missing queue call");
+                };
+                assert!(matches!(descriptor.operand, Operand::Str(i)
+                    if descriptor.opcode == Opcode::PushConstantString && &*script.strings[i as usize] == "isc"));
+                assert!(matches!(call.operand, Operand::Int(id)
+                    if call.opcode == Opcode::Command && id == (i32::from(wire) | (operand << 16))));
+                assert_eq!(ret.opcode, Opcode::Return);
+            }
+        }
+    }
+
+    #[test]
+    fn interpolation_emits_unknown_names_as_strings_and_resolves_known_commands() {
+        let mut registry = SymbolRegistry::new();
+        registry.register_command("displayname".into(), 17, vec![], vec![Type::String]);
+        let script = compile_fixture(
+            r#"[proc,interpolation]()(string)
+            return("<p,neutral>Hello, <p_name> and <hn> (<displayname>)");"#,
+            &registry,
+        );
+        let tokens: Vec<_> = script
+            .instructions
+            .iter()
+            .filter(|inst| inst.opcode != Opcode::LineNumber)
+            .map(|inst| match (inst.opcode, &inst.operand) {
+                (Opcode::PushConstantString, Operand::Str(i)) => &*script.strings[*i as usize],
+                (Opcode::Command, Operand::Int(17)) => "displayname command",
+                (Opcode::JoinString, Operand::StringCount(8)) => "join 8",
+                (Opcode::Return, _) => "return",
+                _ => panic!("unexpected interpolation instruction: {inst:?}"),
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                "<p,neutral>",
+                "Hello, ",
+                "p_name",
+                " and ",
+                "hn",
+                " (",
+                "displayname command",
+                ")",
+                "join 8",
+                "return",
+            ]
+        );
+
+        let single = compile_fixture(
+            r#"[proc,interpolation]()(string)
+            return("<hn>");"#,
+            &registry,
+        );
+        let code: Vec<_> = single
+            .instructions
+            .iter()
+            .filter(|inst| inst.opcode != Opcode::LineNumber)
+            .collect();
+        assert!(matches!(
+            code.as_slice(),
+            [
+                Instruction { opcode: Opcode::PushConstantString, operand: Operand::Str(i) },
+                Instruction { opcode: Opcode::Return, .. }
+            ] if &*single.strings[*i as usize] == "hn"
+        ));
+    }
+
+    #[test]
+    fn modulo_gamevars_and_plus_suffixes_compile_without_ambiguity() {
+        let mut registry = SymbolRegistry::new();
+        registry.register_game_var("2_counter".into(), Type::Int, 31, "varpbit".into());
+        registry.register_command("value+".into(), 1001, vec![], vec![Type::Int]);
+        registry.register_command("value++".into(), 1002, vec![], vec![Type::Int]);
+        let script = compile_fixture(
+            "[proc,operators]()(int)\nreturn(calc(%2_counter%3+(value+) + value++));",
+            &registry,
+        );
+        let ops: Vec<_> = script
+            .instructions
+            .iter()
+            .filter(|inst| inst.opcode != Opcode::LineNumber)
+            .map(|inst| match inst.operand {
+                Operand::Int(value) => (inst.opcode, value),
+                Operand::None => (inst.opcode, 0),
+                _ => panic!("unexpected operator instruction: {inst:?}"),
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                (Opcode::PushVarpBit, 31),
+                (Opcode::PushConstantInt, 3),
+                (Opcode::Modulo, 0),
+                (Opcode::Command, 1001),
+                (Opcode::Add, 0),
+                (Opcode::Command, 1002),
+                (Opcode::Add, 0),
+                (Opcode::Return, 0),
+            ]
+        );
+        assert_eq!(Type::from_name("varbit"), Some(Type::VarpBit));
+    }
+
+    #[test]
+    fn switch_patterns_share_the_body_and_do_not_consume_a_bare_command() {
+        let mut registry = seed_registry();
+        registry.register_entity_id("bronze_sword".into(), Type::Obj, 1300);
+        registry.register_command("action".into(), 1001, vec![], vec![]);
+        let script = compile_fixture(
+            "[proc,items](obj $item)\nswitch_obj($item) {\n\
+             case bronze_axe, bronze_sword:action;\ncase default: return;\n}",
+            &registry,
+        );
+        let table = &script.switch_tables[0];
+        let [(1351, axe), (1300, sword)] = table.as_ref() else {
+            panic!("wrong switch entries: {table:?}");
+        };
+        assert_eq!(axe, sword);
+        let first = script.instructions[*axe..]
+            .iter()
+            .find(|inst| inst.opcode != Opcode::LineNumber)
+            .unwrap();
+        assert!(matches!(first.operand, Operand::Int(1001)) && first.opcode == Opcode::Command);
+    }
 
     /// Build a registry seeded with a few entities and one interface+component
     /// pair, mimicking the shape symloader produces from interface.pack /

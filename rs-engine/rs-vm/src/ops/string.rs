@@ -38,7 +38,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
 
         // 4501
         none!(m, APPEND => |s| {
-            s.join_strings(2);
+            s.join_strings(2)?;
         });
 
         // 4502

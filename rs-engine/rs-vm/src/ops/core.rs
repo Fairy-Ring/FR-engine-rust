@@ -354,7 +354,7 @@ where
         // 37
         none!(m, JOIN_STRING => |s| {
             let count = s.int_operand() as usize;
-            s.join_strings(count);
+            s.join_strings(count)?;
         });
 
         // 38

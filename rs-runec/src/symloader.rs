@@ -1342,18 +1342,28 @@ mod tests {
     use super::*;
     use crate::symbol::SymbolRegistry;
     use crate::types::Type;
-    use std::io::Write;
     use std::path::PathBuf;
 
-    fn write_temp_pack(name: &str, content: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-symloader");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        path
+    struct PackFixture(PathBuf);
+
+    impl std::ops::Deref for PackFixture {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for PackFixture {
+        fn drop(&mut self) {
+            fs::remove_file(&self.0).unwrap();
+        }
+    }
+
+    fn write_temp_pack(name: &str, content: &str) -> PackFixture {
+        let path = std::env::temp_dir().join(format!("runec-{}-{name}", std::process::id()));
+        fs::write(&path, content).unwrap();
+        PackFixture(path)
     }
 
     #[test]
@@ -1377,6 +1387,33 @@ mod tests {
             error.contains("no_such_command at 9999 (not a command)"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn constant_alias_chains_keep_entity_atoms_and_boolean_values() {
+        let constants = write_temp_pack(
+            "aliases.constant",
+            "^alias=^base\nbase=^item\nitem=widget\nquoted=\"widget\"\nyes=true\nno=false\n",
+        );
+        let mut registry = SymbolRegistry::new();
+        registry.register_entity_id("widget".into(), Type::Obj, 62);
+        load_constant_files(&mut registry, std::slice::from_ref(&constants.0));
+
+        assert_eq!(
+            registry.constant_reference("alias", Some(Type::Obj)),
+            Some(("widget", Type::Obj, 62))
+        );
+        assert_eq!(registry.constant_reference("quoted", Some(Type::Obj)), None);
+        for (name, expected) in [("yes", 1), ("no", 0)] {
+            assert!(matches!(
+                &registry.lookup_constant(name).unwrap().kind,
+                SymbolKind::Constant {
+                    const_type: Type::Boolean,
+                    int_value: Some(value),
+                    ..
+                } if *value == expected
+            ));
+        }
     }
 
     // ── 647-style pack ─────────────────────────────────────────────────
