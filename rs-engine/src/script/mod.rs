@@ -48,13 +48,13 @@ pub fn register_ops() -> OpsRegistry<EngineHost<Engine>> {
     ops.extend(ops::region::build::<Engine>());
     #[cfg(since_647)]
     ops.extend(ops::controller::build::<Engine>());
-    // TODO(M3-377): implement if_openfull, if_setangle, if_setrotation, npc_telejump,
-    // p_gettransmogrify, stat_enabled, public_test and tutorial_skip. Until then
-    // these wire slots remain unregistered and abort through UnknownOpcode.
     #[cfg(rev = "377")]
     ops.remap_377();
     ops
 }
+
+#[cfg(all(test, rev = "377"))]
+mod tests_377;
 
 #[cfg(all(test, since_647))]
 mod tests {

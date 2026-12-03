@@ -176,6 +176,9 @@ pub trait ScriptInterface {
     /// * `id` - The interface component ID to open in the chatbox area.
     fn if_openchat(&mut self, id: u16);
 
+    #[cfg(rev = "377")]
+    fn if_openfull(&mut self, overlay: u16, main: u16);
+
     /// Opens a main-area interface alongside a side-panel interface.
     ///
     /// # Arguments
@@ -222,6 +225,12 @@ pub trait ScriptInterface {
     /// * `com` - The interface component ID.
     /// * `model` - The model ID to display.
     fn if_setmodel(&mut self, com: i32, model: TypeId);
+
+    #[cfg(rev = "377")]
+    fn if_setangle(&mut self, com: u16, xan: u16, yan: u16, zoom: u16);
+
+    #[cfg(rev = "377")]
+    fn if_setrotation(&mut self, com: u16, x_speed: u16, y_speed: u16);
 
     /// Sets the graphic (a sprite) displayed on an interface component.
     ///

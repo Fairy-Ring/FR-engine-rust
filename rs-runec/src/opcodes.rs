@@ -126,6 +126,8 @@ opcodes! {
     PROJANIM_HALFSQ = 1026 => "projanim_halfsq";
     SOUND_VORBIS_AREA = 1027 => "sound_vorbis_area";
     TEXT_COORD = 1028 => "text_coord";
+    TUTORIAL_SKIP = 1031 => "tutorial_skip";
+    PUBLIC_TEST = 1032 => "public_test";
 
     // Player
     AFK_EVENT = 2000 => "afk_event";
@@ -342,6 +344,10 @@ opcodes! {
     STOCKMARKET_GETHISTORYITEM = 2208 => "stockmarket_gethistoryitem";
     STOCKMARKET_GETHISTORYCOUNT = 2209 => "stockmarket_gethistorycount";
     STOCKMARKET_GETHISTORYGOLD = 2210 => "stockmarket_gethistorygold";
+    IF_OPENFULL = 2211 => "if_openfull";
+    IF_SETANGLE = 2212 => "if_setangle";
+    IF_SETROTATION = 2213 => "if_setrotation";
+    P_GETTRANSMOGRIFY = 2214 => "p_gettransmogrify";
 
     // Npc
     NPC_ADD = 2500 => "npc_add";
@@ -398,6 +404,7 @@ opcodes! {
     NPC_QUEUEVARARG = 2551 => "npc_queuevararg";
     NPC_RUN = 2552 => "npc_run";
     NPC_GETMULTINPC = 2553 => "npc_getmultinpc";
+    NPC_TELEJUMP = 2554 => "npc_telejump";
 
     // Loc
     LOC_ADD = 3000 => "loc_add";
@@ -629,6 +636,7 @@ opcodes! {
     MAP_LASTBANDWIDTHOUT = 10018 => "map_lastbandwidthout";
     MAP_PRODUCTION = 10019 => "map_production";
     OBJCOUNT = 10020 => "objcount";
+    STAT_ENABLED = 10021 => "stat_enabled";
 
     // Test framework
     ASSERT_EQ = 50000 => "assert_eq";

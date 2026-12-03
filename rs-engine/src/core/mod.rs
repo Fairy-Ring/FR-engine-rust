@@ -126,6 +126,12 @@ pub struct Engine {
     date_origin: Instant,
     pub(crate) cycle_date_ms: i64,
     pub members: bool,
+    /// Whether scripts should offer the tutorial skip.
+    pub tutorial_skip: bool,
+    /// Whether public-test-world conveniences are enabled.
+    pub public_test: bool,
+    /// Whether every varp is sent to clients regardless of its cache transmit flag.
+    pub transmit_all_varps: bool,
     pub multi_xp: u8,
     pub client_pathfinder: bool,
     pub(crate) input_paths: InputPaths,
@@ -311,6 +317,9 @@ impl Engine {
             date_origin: Instant::now(),
             cycle_date_ms: date_origin_ms,
             members,
+            tutorial_skip: false,
+            public_test: false,
+            transmit_all_varps: false,
             multi_xp,
             client_pathfinder,
             input_paths: InputPaths::default(),

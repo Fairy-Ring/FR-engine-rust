@@ -661,6 +661,12 @@ pub trait ScriptEngine {
     /// `true` if the server is a members world, `false` for free-to-play.
     fn members(&self) -> bool;
 
+    #[cfg(rev = "377")]
+    fn tutorial_skip(&self) -> bool;
+
+    #[cfg(rev = "377")]
+    fn public_test(&self) -> bool;
+
     /// Indicates if there is "line of sight" between these two coords.
     ///
     /// # Returns
@@ -1562,6 +1568,10 @@ pub trait ScriptPlayer: ScriptVars + ScriptInterface {
     #[cfg(since_254)]
     fn transmogrify(&mut self, npc: Option<u16>);
 
+    /// Returns the active player's NPC disguise, or `None` in human form.
+    #[cfg(rev = "377")]
+    fn transmogrify_type(&self) -> Option<u16>;
+
     /// Plays a MIDI jingle (short musical effect) for the player.
     ///
     /// # Arguments
@@ -1760,7 +1770,7 @@ pub trait ScriptPlayer: ScriptVars + ScriptInterface {
         &mut self,
         script_id: i32,
         priority: QueuePriority,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
     ) -> crate::Result<()>;
 
@@ -1772,7 +1782,7 @@ pub trait ScriptPlayer: ScriptVars + ScriptInterface {
         &mut self,
         script_id: i32,
         priority: QueuePriority,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
         source: Option<u16>,
     ) -> crate::Result<()>;
@@ -2271,6 +2281,10 @@ pub trait ScriptNpc {
     /// # Side Effects
     /// Updates the NPC's zone membership and collision map.
     fn tele(&mut self, coord: CoordGrid);
+
+    /// Teleports the NPC with a jump, including on the same level.
+    #[cfg(rev = "377")]
+    fn telejump(&mut self, coord: CoordGrid);
 
     /// Makes the NPC face a specific tile.
     ///

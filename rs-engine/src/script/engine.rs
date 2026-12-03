@@ -1296,6 +1296,16 @@ impl ScriptEngine for Engine {
         self.members
     }
 
+    #[cfg(rev = "377")]
+    fn tutorial_skip(&self) -> bool {
+        self.tutorial_skip
+    }
+
+    #[cfg(rev = "377")]
+    fn public_test(&self) -> bool {
+        self.public_test
+    }
+
     /// Indicates if there is "line of sight" between these coords.
     ///
     /// # Call Stack
@@ -1439,9 +1449,7 @@ impl ScriptEngine for Engine {
 
     #[cfg(since_377)]
     fn region_find(&self, coord: CoordGrid) -> Option<RegionUid> {
-        self.regions
-            .find(coord.x(), coord.z())
-            .map(|region| region.uid)
+        self.regions.find_coord(coord).map(|region| region.uid)
     }
 
     #[cfg(since_377)]

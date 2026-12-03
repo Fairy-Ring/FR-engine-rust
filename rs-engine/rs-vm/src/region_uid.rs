@@ -1,12 +1,15 @@
-/// A region's slot of region space and the generation of the region holding
-/// it, so a uid kept past its region's freeing can't reach the slot's next
-/// one. Scripts hold it as an int.
+/// A region's slot and generation, so a saved UID does not resolve to the
+/// next occupant of a freed slot. Scripts hold it as an int.
 ///
 /// Bit layout: `(generation << 12) | slot`
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct RegionUid(u32);
 
 impl RegionUid {
+    /// Leave room for `region_uid + 1` in the fight caves' 24-bit varp field.
+    /// Allocation wraps from this generation back to 1.
+    pub const MAX_GENERATION: u32 = 0xFFE;
+
     #[inline(always)]
     pub const fn new(slot: u16, generation: u32) -> Self {
         Self((generation << 12) | slot as u32)
@@ -41,10 +44,11 @@ mod tests {
 
     #[test]
     fn slot_and_generation_round_trip() {
-        let uid = RegionUid::new(2076, 0xFFFFF);
-        assert_eq!(uid.slot(), 2076);
-        assert_eq!(uid.generation(), 0xFFFFF);
+        let uid = RegionUid::new(0xFFF, RegionUid::MAX_GENERATION);
+        assert_eq!(uid.slot(), 0xFFF);
+        assert_eq!(uid.generation(), RegionUid::MAX_GENERATION);
+        assert!(uid.packed() < 0xFF_FFFF);
         assert_eq!(RegionUid::from_packed(uid.packed()), uid);
-        assert_ne!(uid, RegionUid::new(2076, 7));
+        assert_ne!(uid, RegionUid::new(0xFFF, 7));
     }
 }

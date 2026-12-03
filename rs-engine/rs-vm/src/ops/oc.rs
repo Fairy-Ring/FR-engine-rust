@@ -17,7 +17,7 @@ use runec::opcodes::*;
 /// - **Equipment:** `OC_WEARPOS`, `OC_WEARPOS2`, `OC_WEARPOS3`
 /// - **Certificates:** `OC_CERT`, `OC_UNCERT`
 /// - **Params:** `OC_PARAM`
-/// - **Interactions:** `OC_IOP`
+/// - **Interactions:** `OC_IOP`, `OC_OP`
 ///
 /// # Call Stack
 ///
@@ -77,6 +77,18 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
         none!(m, OC_NAME => |s| {
             let obj = pop_obj::<E>(s)?;
             s.push_string(obj.name.as_deref().unwrap_or(&obj.debugname));
+        });
+
+        #[cfg(rev = "377")]
+        none!(m, OC_OP => |s| {
+            let op = s.pop_int();
+            let obj = pop_obj::<E>(s)?;
+            let name = obj.op
+                .as_ref()
+                .and_then(|ops| ops.get(op.wrapping_sub(1) as usize))
+                .and_then(|op| op.as_deref())
+                .unwrap_or("");
+            s.push_string(name);
         });
 
         // 4209

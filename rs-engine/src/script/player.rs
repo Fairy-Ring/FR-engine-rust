@@ -172,6 +172,11 @@ impl ScriptInterface for ActivePlayer {
         self.open_chat_modal(id);
     }
 
+    #[cfg(rev = "377")]
+    fn if_openfull(&mut self, overlay: u16, main: u16) {
+        ActivePlayer::if_openfull(self, overlay, main);
+    }
+
     /// Opens a main-area interface alongside a side-panel interface.
     ///
     /// # Call Stack
@@ -240,6 +245,16 @@ impl ScriptInterface for ActivePlayer {
     /// **Calls:** `ActivePlayer::if_setmodel`
     fn if_setmodel(&mut self, com: i32, model: TypeId) {
         self.if_setmodel(com, model);
+    }
+
+    #[cfg(rev = "377")]
+    fn if_setangle(&mut self, com: u16, xan: u16, yan: u16, zoom: u16) {
+        ActivePlayer::if_setangle(self, com, xan, yan, zoom);
+    }
+
+    #[cfg(rev = "377")]
+    fn if_setrotation(&mut self, com: u16, x_speed: u16, y_speed: u16) {
+        ActivePlayer::if_setrotation(self, com, x_speed, y_speed);
     }
 
     /// Sets the graphic (a sprite) displayed on an interface component.
@@ -1496,6 +1511,11 @@ impl ScriptPlayer for ActivePlayer {
         self.transmogrify(npc);
     }
 
+    #[cfg(rev = "377")]
+    fn transmogrify_type(&self) -> Option<u16> {
+        self.player.transmog
+    }
+
     /// Plays a MIDI jingle (short musical effect) for the player.
     ///
     /// # Call Stack
@@ -1800,7 +1820,7 @@ impl ScriptPlayer for ActivePlayer {
         &mut self,
         script_id: i32,
         priority: QueuePriority,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
     ) -> Result<()> {
         self.player
@@ -1814,7 +1834,7 @@ impl ScriptPlayer for ActivePlayer {
         &mut self,
         script_id: i32,
         priority: QueuePriority,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
         source: Option<u16>,
     ) -> Result<()> {

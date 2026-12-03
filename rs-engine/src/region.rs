@@ -31,6 +31,8 @@ const QUARANTINE: u32 = 500;
 pub(crate) const FREE_AFTER: u32 = 50;
 const NONE: u32 = u32::MAX;
 const SQUARES: usize = 64;
+const SCRIPT_TILES: i32 = 128;
+const SCRIPT_ZONES: i32 = 16;
 
 /// How a size of region tiles its part of region space: 128x128 regions
 /// south of z 5248, 320x320 north of it, each 64 tiles from the next.
@@ -82,6 +84,25 @@ const fn bounds(slot: usize) -> (u16, u16, u16) {
         layout.z + PADDING + row * layout.stride(),
         layout.tiles >> 3,
     )
+}
+
+/// A `region_getcoord` offset on the script-visible 128x128 instance area.
+fn region_coord_for_slot(
+    slot: usize,
+    level: i32,
+    x: i32,
+    z: i32,
+) -> Result<CoordGrid, ScriptError> {
+    let (ox, oz, _) = bounds(slot);
+    if !(0..4).contains(&level)
+        || !(0..SCRIPT_TILES).contains(&x)
+        || !(0..SCRIPT_TILES).contains(&z)
+    {
+        return Err(ScriptError::Runtime(format!(
+            "region_getcoord: {level}, {x}, {z} is outside the region"
+        )));
+    }
+    Ok(CoordGrid::new(ox + x as u16, level as u8, oz + z as u16))
 }
 
 /// The slot whose region area holds tile (`x`, `z`).
@@ -205,6 +226,23 @@ impl Region {
     }
 }
 
+/// Whether script region creation and copying arguments fit their fixed
+/// 16x16-zone API, as RegionOps.ts validates them.
+fn valid_region_size(levels: i32, east: i32, north: i32) -> bool {
+    (1..=4).contains(&levels)
+        && (1..=SCRIPT_ZONES).contains(&east)
+        && (1..=SCRIPT_ZONES).contains(&north)
+}
+
+fn valid_region_set_bounds(region: &Region, level: i32, east: i32, north: i32) -> bool {
+    (0..4).contains(&level)
+        && (0..SCRIPT_ZONES).contains(&east)
+        && (0..SCRIPT_ZONES).contains(&north)
+        && level < region.levels as i32
+        && east < region.east as i32
+        && north < region.north as i32
+}
+
 #[derive(Default)]
 struct Slot {
     region: Option<Region>,
@@ -254,9 +292,19 @@ impl Regions {
             .filter(|region| region.uid == uid)
     }
 
-    /// The region covering tile (`x`, `z`).
+    /// The region covering tile (`x`, `z`), within its requested footprint.
     pub fn find(&self, x: u16, z: u16) -> Option<&Region> {
-        self.slots[slot_at(x, z)?].region.as_ref()
+        let slot = slot_at(x, z)?;
+        let region = self.slots[slot].region.as_ref()?;
+        let (ox, oz, _) = bounds(slot);
+        (x >= ox && x < ox + (region.east << 3) && z >= oz && z < oz + (region.north << 3))
+            .then_some(region)
+    }
+
+    /// The region covering `coord`, within its requested footprint and levels.
+    pub fn find_coord(&self, coord: CoordGrid) -> Option<&Region> {
+        let region = self.find(coord.x(), coord.z())?;
+        (coord.y() < region.levels).then_some(region)
     }
 
     /// The copied zone's template at absolute zone (`zone_x`, `zone_z`) on
@@ -308,7 +356,11 @@ impl Regions {
         self.last[size] = index;
         let id = layout.first + index as usize;
         let slot = &mut self.slots[id];
-        slot.generation = (slot.generation + 1) & 0xFFFFF;
+        slot.generation = if slot.generation >= RegionUid::MAX_GENERATION {
+            1
+        } else {
+            slot.generation + 1
+        };
         let zones = layout.tiles >> 3;
         let uid = RegionUid::new(id as u16, slot.generation);
         slot.region = Some(Region {
@@ -403,19 +455,15 @@ impl Engine {
         selected == Some(region.uid) || slot_at(from.x(), from.z()) == Some(slot)
     }
 
-    /// Takes a region of `levels` levels and `east` x `north` zones, built
-    /// from the south-west of a small slot if it fits one, else a large one.
+    /// Takes a script region of `levels` levels and `east` x `north` zones,
+    /// within RegionOps' 16x16-zone limit.
     pub(crate) fn region_create(
         &mut self,
         levels: i32,
         east: i32,
         north: i32,
     ) -> Result<RegionUid, ScriptError> {
-        let zones = (LARGE.tiles >> 3) as i32;
-        if !(1..=4).contains(&levels)
-            || !(1..=zones).contains(&east)
-            || !(1..=zones).contains(&north)
-        {
+        if !valid_region_size(levels, east, north) {
             return Err(ScriptError::Runtime(format!(
                 "region_create: no region of {levels} levels and {east}x{north} zones"
             )));
@@ -434,14 +482,8 @@ impl Engine {
         x: i32,
         z: i32,
     ) -> Result<CoordGrid, ScriptError> {
-        let (ox, oz, zones) = bounds(self.regions.live(uid)?);
-        let tiles = (zones << 3) as i32;
-        if !(0..4).contains(&level) || !(0..tiles).contains(&x) || !(0..tiles).contains(&z) {
-            return Err(ScriptError::Runtime(format!(
-                "region_getcoord: {level}, {x}, {z} is outside the region"
-            )));
-        }
-        Ok(CoordGrid::new(ox + x as u16, level as u8, oz + z as u16))
+        let slot = self.regions.live(uid)?;
+        region_coord_for_slot(slot, level, x, z)
     }
 
     /// Copies the zone holding `source` onto region `uid`'s zone `east`,
@@ -459,10 +501,7 @@ impl Engine {
     ) -> Result<(), ScriptError> {
         let slot = self.regions.live(uid)?;
         let region = self.regions.slots[slot].region.as_ref().unwrap();
-        if !(0..region.levels as i32).contains(&level)
-            || !(0..region.east as i32).contains(&east)
-            || !(0..region.north as i32).contains(&north)
-        {
+        if !valid_region_set_bounds(region, level, east, north) {
             return Err(ScriptError::Runtime(format!(
                 "region_set: zone {east}, {north} on level {level} is outside the region"
             )));
@@ -1332,5 +1371,92 @@ mod tests {
         free(&mut regions, 1, 20);
         let next = regions.allocate(1, 1, 1, 20 + QUARANTINE).unwrap();
         assert_eq!(next.slot(), 2, "the freed slot behind it waits a lap");
+    }
+
+    #[test]
+    fn script_region_size_matches_region_ops_bounds() {
+        assert!(valid_region_size(1, 1, 1));
+        assert!(valid_region_size(4, 16, 16));
+        assert!(!valid_region_size(0, 1, 1));
+        assert!(!valid_region_size(5, 1, 1));
+        assert!(!valid_region_size(1, 0, 1));
+        assert!(!valid_region_size(1, 17, 1));
+        assert!(!valid_region_size(1, 1, 17));
+    }
+
+    #[test]
+    fn script_region_set_matches_region_ops_bounds_and_footprint() {
+        let mut regions = Regions::default();
+        let uid = regions.allocate(4, 40, 40, 0).unwrap();
+        let region = regions.get(uid).unwrap();
+
+        assert!(valid_region_set_bounds(region, 3, 15, 15));
+        assert!(!valid_region_set_bounds(region, 4, 0, 0));
+        assert!(!valid_region_set_bounds(region, 0, 16, 0));
+        assert!(!valid_region_set_bounds(region, 0, 0, 16));
+
+        let uid = regions.allocate(1, 8, 8, 0).unwrap();
+        let region = regions.get(uid).unwrap();
+        assert!(valid_region_set_bounds(region, 0, 7, 7));
+        assert!(!valid_region_set_bounds(region, 0, 8, 0));
+        assert!(!valid_region_set_bounds(region, 0, 0, 8));
+    }
+
+    #[test]
+    fn region_getcoord_uses_the_script_128_tile_offsets() {
+        let mut regions = Regions::default();
+        let small = regions.allocate(4, 16, 16, 0).unwrap();
+        let small_slot = small.slot() as usize;
+        let (ox, oz, _) = bounds(small_slot);
+        let corner = region_coord_for_slot(small_slot, 0, 0, 0).unwrap();
+        assert_eq!(corner.packed(), CoordGrid::new(ox, 0, oz).packed());
+        assert_eq!(
+            region_coord_for_slot(small_slot, 3, 127, 127)
+                .unwrap()
+                .index(),
+            (ox + 127, 3, oz + 127)
+        );
+        assert!(region_coord_for_slot(small_slot, 0, 128, 0).is_err());
+        assert!(region_coord_for_slot(small_slot, 0, 0, 128).is_err());
+        assert!(region_coord_for_slot(small_slot, 4, 0, 0).is_err());
+
+        let large = regions.allocate(4, 17, 40, 0).unwrap();
+        let large_slot = large.slot() as usize;
+        assert!(region_coord_for_slot(large_slot, 0, 127, 127).is_ok());
+        assert!(region_coord_for_slot(large_slot, 0, 128, 0).is_err());
+    }
+
+    #[test]
+    fn find_coord_respects_requested_footprint_and_level_count() {
+        let mut regions = Regions::default();
+        let uid = regions.allocate(2, 8, 8, 0).unwrap();
+        let slot = uid.slot() as usize;
+        let (ox, oz, _) = bounds(slot);
+
+        assert_eq!(
+            regions
+                .find_coord(CoordGrid::new(ox + 63, 1, oz + 63))
+                .map(|region| region.uid),
+            Some(uid)
+        );
+        assert!(regions.find_coord(CoordGrid::new(ox + 64, 0, oz)).is_none());
+        assert!(regions.find_coord(CoordGrid::new(ox, 0, oz + 64)).is_none());
+        assert!(regions.find_coord(CoordGrid::new(ox, 2, oz)).is_none());
+    }
+
+    #[test]
+    fn generation_wraps_within_the_script_uid_field() {
+        let mut regions = Regions::default();
+        regions.slots[0].generation = RegionUid::MAX_GENERATION - 1;
+        let latest = regions.allocate(1, 1, 1, 0).unwrap();
+        assert_eq!(latest.slot(), 0);
+        assert_eq!(latest.generation(), RegionUid::MAX_GENERATION);
+
+        free(&mut regions, 0, 0);
+        regions.last[0] = SMALL.count() - 1;
+        let wrapped = regions.allocate(1, 1, 1, QUARANTINE).unwrap();
+        assert_eq!(wrapped.slot(), 0);
+        assert_eq!(wrapped.generation(), 1);
+        assert!(regions.get(latest).is_none());
     }
 }

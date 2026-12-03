@@ -186,7 +186,7 @@ impl Engine {
         self.controller_mut(uid)?.queues.add_from(
             QueuePriority::Normal,
             ServerTriggerType::AiConQueue as i32,
-            delay,
+            delay.into(),
             Some(vec![ScriptArgument::Int(arg)]),
             source,
         )

@@ -360,4 +360,11 @@ impl ActiveNpc {
             }
         }
     }
+
+    #[cfg(rev = "377")]
+    pub(crate) fn telejump(&mut self, coord: CoordGrid) {
+        self.tele(coord);
+        self.npc.pathing.jump = true;
+        self.npc.pathing.clear_waypoints();
+    }
 }

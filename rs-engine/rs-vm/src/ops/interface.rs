@@ -12,6 +12,18 @@ use rs_util::colour::rgb24_to_15;
 use rs_ver::TypeId;
 use runec::opcodes::*;
 
+#[cfg(rev = "377")]
+fn model_args<const N: usize>(s: &mut crate::state::ScriptState) -> crate::Result<[u16; N]> {
+    let mut args: [i32; N] = std::array::from_fn(|_| s.pop_int());
+    args.reverse();
+    if args.contains(&-1) {
+        return Err(ScriptError::Runtime(
+            "Interface model argument is null".into(),
+        ));
+    }
+    Ok(args.map(|arg| arg as u16))
+}
+
 /// Registers interface and clientscript opcodes.
 pub fn build<K: HostKind>() -> OpsRegistry<K>
 where
@@ -30,6 +42,13 @@ where
                 player.if_close_others(com)?;
             }
             player.if_openchat(com);
+        });
+
+        #[cfg(rev = "377")]
+        active_interface!(m, IF_OPENFULL => |s, player| {
+            let main = s.pop_int() as u16;
+            let overlay = s.pop_int() as u16;
+            player.if_openfull(overlay, main);
         });
 
         // 2035
@@ -92,6 +111,18 @@ where
             let model = s.pop_int_as::<TypeId>()?;
             let com = pop_com(s)?;
             player.if_setmodel(com, model);
+        });
+
+        #[cfg(rev = "377")]
+        active_interface!(m, IF_SETANGLE => |s, player| {
+            let [com, xan, yan, zoom] = model_args(s)?;
+            player.if_setangle(com, xan, yan, zoom);
+        });
+
+        #[cfg(rev = "377")]
+        active_interface!(m, IF_SETROTATION => |s, player| {
+            let [com, x_speed, y_speed] = model_args(s)?;
+            player.if_setrotation(com, x_speed, y_speed);
         });
 
         // 2042

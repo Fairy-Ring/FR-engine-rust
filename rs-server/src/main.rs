@@ -71,6 +71,12 @@ struct Args {
     save_dir: PathBuf,
     #[arg(long, env = "RS_PRODUCTION", default_value_t = false, action = ArgAction::Set)]
     production: bool,
+    #[arg(long, env = "NODE_TUTORIAL_SKIP", default_value_t = false, action = ArgAction::Set)]
+    tutorial_skip: bool,
+    #[arg(long, env = "NODE_PUBLIC_TEST", default_value_t = false, action = ArgAction::Set)]
+    public_test: bool,
+    #[arg(long, env = "NODE_TRANSMIT_ALL_VARPS", default_value_t = false, action = ArgAction::Set)]
+    transmit_all_varps: bool,
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     members: bool,
     #[arg(long, default_value = "1")]
@@ -284,6 +290,9 @@ async fn main() -> Result<()> {
         Some(db_tx),
         db_resp_rx,
     );
+    engine.tutorial_skip = args.tutorial_skip;
+    engine.public_test = args.public_test;
+    engine.transmit_all_varps = args.transmit_all_varps;
     engine.set_pathfinder_threads(args.pathfinder_threads as usize)?;
     if let Some(isolation) = args.staff_isolation {
         engine.staff_isolation = isolation;

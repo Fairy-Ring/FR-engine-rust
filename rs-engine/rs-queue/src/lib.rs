@@ -67,7 +67,7 @@ impl ScriptQueue {
         &mut self,
         priority: QueuePriority,
         script_id: i32,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
     ) -> Result<(), ScriptError> {
         let mut queued = QueuedScript {
@@ -109,7 +109,7 @@ impl ScriptQueue {
         self.queue.add_tail(QueuedScript {
             priority: QueuePriority::Normal,
             script_id,
-            delay,
+            delay: u32::from(delay),
             args: Some(args),
             named: true,
             #[cfg(since_647)]
@@ -124,7 +124,7 @@ impl ScriptQueue {
         &mut self,
         priority: QueuePriority,
         script_id: i32,
-        delay: u16,
+        delay: u32,
         args: Option<Vec<ScriptArgument>>,
         source: Option<u16>,
     ) -> Result<(), ScriptError> {
@@ -370,7 +370,7 @@ mod tests {
         let mut q = ScriptQueue::new();
         q.add(QueuePriority::Engine, 1, 0, None).unwrap();
         q.add(QueuePriority::Engine, 2, 100, None).unwrap();
-        q.add(QueuePriority::Engine, 3, u16::MAX, None).unwrap();
+        q.add(QueuePriority::Engine, 3, u32::MAX, None).unwrap();
 
         let mut h = q.engine.head();
         while let Some(idx) = h {

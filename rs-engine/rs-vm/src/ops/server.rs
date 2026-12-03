@@ -355,5 +355,14 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             }
             engine_mut::<E>().text_coord(coord, &text, colour, height, duration);
         });
+        // 1031
+        none!(m, TUTORIAL_SKIP => |s| {
+            s.push_int(engine::<E>().tutorial_skip() as i32);
+        });
+
+        // 1032
+        none!(m, PUBLIC_TEST => |s| {
+            s.push_int(engine::<E>().public_test() as i32);
+        });
     }
 }

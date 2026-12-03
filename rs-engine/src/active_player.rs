@@ -2956,20 +2956,19 @@ impl ActivePlayer {
         }
     }
 
-    /// Transmits all transmittable varps to the client.
+    /// Sends all varps to the client, or only cache-transmitted varps by default.
     ///
-    /// Iterates over every varp type in the cache. For each that has
-    /// `transmit = true`, sends the current value to the client.
-    ///
-    /// # Side Effects
-    /// * Sends varp_small or varp_large packets for every transmittable varp.
+    /// `NODE_TRANSMIT_ALL_VARPS` is an explicit testing/deployment override for
+    /// server-only variables; it sends every allocated player varp at login and
+    /// reconnect, including zero values.
     pub fn sync_varps(&mut self) {
+        let transmit_all = engine().transmit_all_varps;
         let varps = engine().varps();
         for id in 0..self.player.vars.len() {
             let Some(varp) = varps.get_by_id(TypeId::from_int(id as i32)) else {
                 continue;
             };
-            if !varp.transmit {
+            if !transmit_all && !varp.transmit {
                 continue;
             }
             let val = self.player.vars.get(id as u16).as_int();
@@ -3501,11 +3500,12 @@ impl ActivePlayer {
     ///
     /// # Side Effects
     /// * Updates the player's varp set.
-    /// * If `transmit` is true, sends a varp packet to the client.
+    /// * Sends a varp packet if `transmit` or `transmit_all_varps` is enabled.
     pub fn set_varp(&mut self, id: u16, value: VarValue, transmit: bool) {
-        self.player.vars.set(id, value.clone());
-        if transmit {
-            self.varp_transmit(id, value.as_int());
+        let outgoing = (transmit || engine().transmit_all_varps).then(|| value.as_int());
+        self.player.vars.set(id, value);
+        if let Some(outgoing) = outgoing {
+            self.varp_transmit(id, outgoing);
         }
     }
 
@@ -3514,9 +3514,9 @@ impl ActivePlayer {
     ///
     /// This mirrors the reference engine's `setVar(VarPlayerType.X, ...)`
     /// usage, where the engine pushes a well-known varp without hardcoding its
-    /// id. The value is coerced to the varp's declared [`ScriptVarType`], and
-    /// the varp's own `transmit` flag governs whether the change is sent to the
-    /// client -- identical to how a scripted `setvar` write behaves.
+    /// id. As with a scripted write, the value is coerced to the declared
+    /// [`ScriptVarType`] and sent if either the varp's `transmit` flag or the
+    /// `transmit_all_varps` override is set.
     ///
     /// # Arguments
     /// * `name` - The varp debug name (e.g. `"run"`).
@@ -3527,8 +3527,7 @@ impl ActivePlayer {
     /// varp is present in the cache.
     ///
     /// # Side Effects
-    /// * Updates the player's varp set and, when the varp is transmittable,
-    ///   sends a varp packet to the client.
+    /// * Updates the player's varp set and sends any required varp packet.
     pub fn set_varp_by_name(&mut self, name: &str, value: i32) -> bool {
         let Some(varp) = engine().varps().get_by_debugname(name) else {
             return false;

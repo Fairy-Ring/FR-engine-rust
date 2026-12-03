@@ -1224,7 +1224,7 @@ pub enum QueuePriority {
 pub struct QueuedScript {
     pub priority: QueuePriority,
     pub script_id: i32,
-    pub delay: u16,
+    pub delay: u32,
     pub args: Option<Vec<ScriptArgument>>,
     // An `[npc_queue,<name>]` or `[controller_queue,<name>]`: `script_id` is
     // a script, not the `[ai_queueN]` or `[ai_conqueue]` trigger otherwise held.

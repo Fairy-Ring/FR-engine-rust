@@ -627,6 +627,14 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             }
         });
 
+        #[cfg(rev = "377")]
+        active_npc_mut!(m, NPC_TELEJUMP => |s, npc| {
+            let coord = pop_coord(s)?;
+            if region_allows::<E>(s, npc.coord(), coord) {
+                npc.telejump(coord);
+            }
+        });
+
         // 2542
         active_npc!(m, NPC_TYPE => |s, npc| {
             s.push_int(npc.uid().id().int());

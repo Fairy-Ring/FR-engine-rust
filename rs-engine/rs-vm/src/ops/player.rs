@@ -52,7 +52,7 @@ fn enqueue(
     #[cfg_attr(before_647, allow(unused_variables))] source: Option<u16>,
     script_id: i32,
     priority: QueuePriority,
-    delay: u16,
+    delay: u32,
     args: Option<Vec<ScriptArgument>>,
 ) -> Result<()> {
     #[cfg(since_647)]
@@ -61,16 +61,22 @@ fn enqueue(
     player.queue(script_id, priority, delay, args)
 }
 
+// Long queues accept RuneScript's full integer delay. A negative delay,
+// like zero, is due the next time the queue is processed.
+fn long_queue_delay(delay: i32) -> u32 {
+    delay.max(0) as u32
+}
+
 fn pop_vararg_queue(
     s: &mut ScriptState,
     priority: QueuePriority,
-) -> Result<(i32, u16, Vec<ScriptArgument>)> {
+) -> Result<(i32, u32, Vec<ScriptArgument>)> {
     let mut args = s.pop_script_args();
     let delay = if priority == QueuePriority::Long {
         args.insert(0, ScriptArgument::Int(s.pop_int()));
-        s.pop_int() as u16
+        long_queue_delay(s.pop_int())
     } else {
-        s.pop_int_as::<u16>()?
+        u32::from(s.pop_int_as::<u16>()?)
     };
     Ok((s.pop_int(), delay, args))
 }
@@ -596,7 +602,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             enqueue(player, queue_source(s),
                 script.id,
                 QueuePriority::Long,
-                delay as u16,
+                long_queue_delay(delay),
                 Some(vec![ScriptArgument::Int(logout_action), ScriptArgument::Int(arg)]),
             )?;
         });
@@ -1200,7 +1206,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             let arg = s.pop_int();
             let delay = s.pop_int_as::<u16>()?;
             let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Normal, delay, Some(vec![ScriptArgument::Int(arg)]))?;
+            enqueue(player, queue_source(s), script.id, QueuePriority::Normal, delay.into(), Some(vec![ScriptArgument::Int(arg)]))?;
         });
 
         // 2093
@@ -1346,6 +1352,18 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             s.push_int(player.stat_base(stat) as i32);
         });
 
+        #[cfg(rev = "377")]
+        none!(m, STAT_ENABLED => |s| {
+            use rs_pack::types::PlayerStat;
+
+            let stat = s.pop_int();
+            if !(PlayerStat::Attack as i32..=PlayerStat::Runecraft as i32).contains(&stat) {
+                return Err(ScriptError::Runtime(format!("PlayerStat out of range: {stat}")));
+            }
+            // All 21 skills in the 377 stat table are enabled.
+            s.push_int(1);
+        });
+
         // 2110
         active_player_mut!(m, STAT_BOOST => |s, player| {
             let percent = s.pop_int();
@@ -1407,7 +1425,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             let arg = s.pop_int();
             let delay = s.pop_int_as::<u16>()?;
             let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Strong, delay, Some(vec![ScriptArgument::Int(arg)]))?;
+            enqueue(player, queue_source(s), script.id, QueuePriority::Strong, delay.into(), Some(vec![ScriptArgument::Int(arg)]))?;
         });
 
         // 2118
@@ -1478,7 +1496,7 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             let arg = s.pop_int();
             let delay = s.pop_int_as::<u16>()?;
             let script = pop_script::<E>(s)?;
-            enqueue(player, queue_source(s), script.id, QueuePriority::Weak, delay, Some(vec![ScriptArgument::Int(arg)]))?;
+            enqueue(player, queue_source(s), script.id, QueuePriority::Weak, delay.into(), Some(vec![ScriptArgument::Int(arg)]))?;
         });
 
         // 2130
@@ -1654,6 +1672,11 @@ pub fn build<E: ScriptEngine + 'static>() -> OpsRegistry<EngineHost<E>> {
             player.transmogrify(if id == -1 { None } else { Some(id as u16) });
         });
 
+        #[cfg(rev = "377")]
+        active_player!(m, P_GETTRANSMOGRIFY => |s, player| {
+            s.push_int(player.transmogrify_type().map_or(-1, i32::from));
+        });
+
         // 2153
         protected_active_player_mut!(m, P_TEMPRUN => |_s, player| {
             player.temprun();
@@ -1720,7 +1743,7 @@ mod tests {
     use rs_pack::cache::script::{Script, ScriptInfo};
     use std::sync::Arc;
 
-    type Request = (bool, QueuePriority, i32, u16, Vec<ScriptArgument>);
+    type Request = (bool, QueuePriority, i32, u32, Vec<ScriptArgument>);
 
     struct QueueHost;
 
@@ -1778,7 +1801,12 @@ mod tests {
                 });
                 let mut s = ScriptState::init(script, None, None, None);
                 s.push_int(88);
-                s.push_int(17);
+                let expected_delay = if priority == QueuePriority::Long {
+                    70_000
+                } else {
+                    17
+                };
+                s.push_int(expected_delay);
                 if priority == QueuePriority::Long {
                     s.push_int(3);
                 }
@@ -1795,7 +1823,7 @@ mod tests {
                 };
                 assert_eq!(
                     (*target, *actual_priority, *id, *delay),
-                    (secondary, priority, 88, 17)
+                    (secondary, priority, 88, expected_delay as u32)
                 );
                 let args = if priority == QueuePriority::Long {
                     assert!(matches!(args.first(), Some(ScriptArgument::Int(3))));

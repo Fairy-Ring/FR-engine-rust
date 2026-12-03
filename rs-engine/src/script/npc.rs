@@ -277,7 +277,7 @@ impl ScriptNpc for ActiveNpc {
         self.npc
             .state
             .queues
-            .add(QueuePriority::Normal, script_id, delay, args)
+            .add(QueuePriority::Normal, script_id, delay.into(), args)
     }
 
     #[cfg(since_647)]
@@ -291,7 +291,7 @@ impl ScriptNpc for ActiveNpc {
         self.npc
             .state
             .queues
-            .add_from(QueuePriority::Normal, script_id, delay, args, source)
+            .add_from(QueuePriority::Normal, script_id, delay.into(), args, source)
     }
 
     fn queue_named(
@@ -355,6 +355,11 @@ impl ScriptNpc for ActiveNpc {
     /// **Calls:** `ActiveNpc::tele`
     fn tele(&mut self, coord: CoordGrid) {
         self.tele(coord);
+    }
+
+    #[cfg(rev = "377")]
+    fn telejump(&mut self, coord: CoordGrid) {
+        ActiveNpc::telejump(self, coord);
     }
 
     /// Makes the NPC face a specific tile.
