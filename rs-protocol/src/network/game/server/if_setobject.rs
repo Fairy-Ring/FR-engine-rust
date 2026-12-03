@@ -17,9 +17,9 @@ pub struct IfSetObject {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetObject {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
-        buf.p2(self.obj.g2());
         buf.p2(self.scale);
+        buf.p2_alt1(self.obj.g2());
+        buf.p2_alt3(self.com);
     }
 
     fn sizeof(&self) -> usize {

@@ -15,8 +15,8 @@ pub struct PlayerInfoSpotAnim {
 #[cfg(before_530)]
 impl InfoMessage for PlayerInfoSpotAnim {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
-        buf.p2(self.spotanim.g2());
-        buf.p4(((self.height as i32) << 16) | self.delay as i32);
+        buf.p2_alt2(self.spotanim.g2());
+        buf.p4_alt2(((self.height as i32) << 16) | self.delay as i32);
     }
 
     fn sizeof(&self) -> usize {

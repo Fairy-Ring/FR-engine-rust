@@ -32,8 +32,8 @@ pub struct UpdatePid {
 #[cfg(since_244)]
 impl ServerProtMessage for UpdatePid {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.pid);
         buf.p1(self.members as u8);
+        buf.p2_alt1(self.pid);
     }
 
     fn sizeof(&self) -> usize {

@@ -10,8 +10,8 @@ pub struct NpcInfoFaceCoord {
 #[cfg(before_530)]
 impl InfoMessage for NpcInfoFaceCoord {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
-        buf.p2(self.x);
-        buf.p2(self.z);
+        buf.p2_alt3(self.x);
+        buf.p2_alt1(self.z);
     }
 
     fn sizeof(&self) -> usize {

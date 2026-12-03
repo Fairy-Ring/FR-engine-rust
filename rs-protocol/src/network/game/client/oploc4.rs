@@ -22,7 +22,7 @@ impl ClientProtMessage for OpLoc4 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
         OpLoc4 {
             x: buf.g2(),
-            z: buf.g2(),
+            z: buf.g2_alt1(),
             loc: TypeId::from_g2(buf.g2()),
         }
     }

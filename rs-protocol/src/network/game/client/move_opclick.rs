@@ -14,9 +14,9 @@ pub struct MoveOpClick {
 #[cfg(before_530)]
 impl ClientProtMessage for MoveOpClick {
     fn decode(buf: &mut Packet, len: usize) -> Self {
+        let x = buf.g2_alt3();
         let ctrl = buf.g1();
-        let x = buf.g2();
-        let z = buf.g2();
+        let z = buf.g2_alt3();
 
         let waypoints = (len - buf.pos) / 2;
         let mut path = Vec::with_capacity(1 + waypoints.min(24));
@@ -25,7 +25,7 @@ impl ClientProtMessage for MoveOpClick {
         for _ in 1..=waypoints.min(24) {
             path.push(pack_coord(
                 x.wrapping_add_signed(buf.g1s() as i16),
-                z.wrapping_add_signed(buf.g1s() as i16),
+                z.wrapping_add_signed(buf.g1_alt3() as i8 as i16),
             ));
         }
         MoveOpClick {

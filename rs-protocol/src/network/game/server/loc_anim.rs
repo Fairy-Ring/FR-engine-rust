@@ -17,9 +17,9 @@ pub struct LocAnim {
 #[cfg(before_530)]
 impl ServerProtMessage for LocAnim {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.coord);
-        buf.p1(self.shape_angle);
         buf.p2(self.seq.g2());
+        buf.p1_alt1(self.shape_angle);
+        buf.p1(self.coord);
     }
 
     fn sizeof(&self) -> usize {

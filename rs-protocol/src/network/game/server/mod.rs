@@ -51,6 +51,8 @@ pub mod if_movesub;
 #[cfg(before_530)]
 pub mod if_openchat;
 #[cfg(before_530)]
+pub mod if_openfull;
+#[cfg(before_530)]
 pub mod if_openmain;
 #[cfg(before_530)]
 pub mod if_openmain_side;
@@ -62,7 +64,6 @@ pub mod if_openside;
 pub mod if_opensub;
 #[cfg(since_530)]
 pub mod if_opentop;
-#[cfg(since_530)]
 pub mod if_setangle;
 pub mod if_setanim;
 pub mod if_setcolour;
@@ -80,6 +81,8 @@ pub mod if_setposition;
 pub mod if_setrecol;
 #[cfg(since_647)]
 pub mod if_setretex;
+#[cfg(before_530)]
+pub mod if_setrotation;
 #[cfg(since_245_2)]
 pub mod if_setscrollpos;
 #[cfg(before_530)]
@@ -143,6 +146,8 @@ pub mod obj_del;
 pub mod obj_reveal;
 #[cfg(before_530)]
 pub mod p_countdialog;
+#[cfg(before_530)]
+pub mod p_namedialog;
 pub mod player_info;
 pub mod rebuild_normal;
 #[cfg(since_377)]
@@ -151,7 +156,6 @@ pub mod rebuild_region;
 pub mod reflection_checker;
 #[cfg(before_647)]
 pub mod reset_anims;
-#[cfg(since_530)]
 pub mod reset_client_varcache;
 #[cfg(since_530)]
 pub mod run_client_script;
@@ -218,7 +222,7 @@ pub mod varc_str_large;
 pub mod varc_str_small;
 pub mod varp_large;
 pub mod varp_small;
-#[cfg(before_647)]
+#[cfg(all(before_647, not(rev = "377")))]
 pub mod varp_sync;
 #[cfg(since_530)]
 pub mod varpbit_large;

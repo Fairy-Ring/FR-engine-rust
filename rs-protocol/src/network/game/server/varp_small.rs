@@ -22,8 +22,8 @@ impl VarpSmall {
 #[cfg(before_530)]
 impl ServerProtMessage for VarpSmall {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.id);
-        buf.p1(self.val);
+        buf.p2_alt2(self.id);
+        buf.p1_alt3(self.val);
     }
 
     fn sizeof(&self) -> usize {

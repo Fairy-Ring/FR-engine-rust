@@ -12,7 +12,7 @@ pub struct UpdateRebootTimer {
 
 impl ServerProtMessage for UpdateRebootTimer {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.clocks);
+        buf.p2_alt1(self.clocks);
     }
 
     fn sizeof(&self) -> usize {

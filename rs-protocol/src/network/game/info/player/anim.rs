@@ -13,7 +13,7 @@ pub struct PlayerInfoAnim {
 impl InfoMessage for PlayerInfoAnim {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
         buf.p2(self.seq.g2());
-        buf.p1(self.delay);
+        buf.p1_alt3(self.delay);
     }
 
     fn sizeof(&self) -> usize {

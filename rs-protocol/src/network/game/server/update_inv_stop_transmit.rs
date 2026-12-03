@@ -14,7 +14,7 @@ pub struct UpdateInvStopTransmit {
 #[cfg(before_530)]
 impl ServerProtMessage for UpdateInvStopTransmit {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
+        buf.p2_alt1(self.com);
     }
 
     fn sizeof(&self) -> usize {

@@ -54,8 +54,8 @@ pub struct RebuildNormal {
 #[cfg(all(since_244, before_530))]
 impl ServerProtMessage for RebuildNormal {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.zone_x);
         buf.p2(self.zone_z);
+        buf.p2_alt3(self.zone_x);
     }
 
     fn sizeof(&self) -> usize {

@@ -25,11 +25,10 @@ pub struct OpHeld5 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpHeld5 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpHeld5 {
-            obj: TypeId::from_g2(buf.g2()),
-            slot: buf.g2(),
-            com: buf.g2(),
-        }
+        let slot = buf.g2_alt1();
+        let obj = TypeId::from_g2(buf.g2_alt3());
+        let com = buf.g2_alt3();
+        OpHeld5 { obj, slot, com }
     }
 }
 

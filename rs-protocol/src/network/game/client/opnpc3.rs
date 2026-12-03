@@ -21,7 +21,7 @@ pub struct OpNpc3 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpNpc3 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpNpc3 { nid: buf.g2() }
+        OpNpc3 { nid: buf.g2_alt3() }
     }
 }
 

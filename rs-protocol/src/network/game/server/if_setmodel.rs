@@ -16,8 +16,8 @@ pub struct IfSetModel {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetModel {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
-        buf.p2(self.model.g2());
+        buf.p2_alt3(self.model.g2());
+        buf.p2_alt3(self.com);
     }
 
     fn sizeof(&self) -> usize {

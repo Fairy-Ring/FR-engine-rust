@@ -61,54 +61,22 @@ pub struct MouseSample {
 #[cfg_attr(before_742, client_prot(VarByte { min: 0 }, ClientEvent))]
 #[cfg_attr(since_742, client_prot(VarByte { min: 2 }, ClientEvent))]
 pub struct EventMouseMove {
+    #[cfg(before_530)]
+    pub data: Vec<u8>,
     #[cfg(since_742)]
     pub average_time: u8,
     #[cfg(since_742)]
     pub remaining_time: u8,
+    #[cfg(since_530)]
     pub samples: Vec<MouseSample>,
 }
 
 #[cfg(before_530)]
 impl ClientProtMessage for EventMouseMove {
     fn decode(buf: &mut Packet, len: usize) -> Self {
-        let mut samples = Vec::with_capacity(len >> 1);
-        while buf.pos < len {
-            let first = buf.data[buf.pos];
-            let left = len - buf.pos;
-            let sample = if first & 0x80 == 0 {
-                if left < 2 {
-                    break;
-                }
-                let v = buf.g2();
-                MouseSample {
-                    gap: (v >> 12) + 1,
-                    moved: MouseMoved::By {
-                        dx: ((v >> 6) & 0x3f) as i8 - 32,
-                        dy: (v & 0x3f) as i8 - 32,
-                    },
-                }
-            } else if first & 0x40 == 0 {
-                if left < 3 {
-                    break;
-                }
-                let v = buf.g3() as u32;
-                MouseSample {
-                    gap: ((v >> 19) & 0x7) as u16 + 1,
-                    moved: MouseMoved::To(Cursor::unpack(v & OUTSIDE)),
-                }
-            } else {
-                if left < 4 {
-                    break;
-                }
-                let v = buf.g4s() as u32;
-                MouseSample {
-                    gap: ((v >> 19) & 0x7ff) as u16 + 1,
-                    moved: MouseMoved::To(Cursor::unpack(v & OUTSIDE)),
-                }
-            };
-            samples.push(sample);
-        }
-        EventMouseMove { samples }
+        let mut data = vec![0; len];
+        buf.gdata(&mut data, 0, len);
+        EventMouseMove { data }
     }
 }
 

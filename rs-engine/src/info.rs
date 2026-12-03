@@ -808,11 +808,11 @@ impl PlayerInfo {
         z: i32,
         jump: bool,
     ) {
-        // 11 + 5 + 5 + 1 + 1 = 23 bits
+        // 11 + 5 + 1 + 1 + 5 = 23 bits
         #[cfg(before_530)]
         self.bw.pbit::<23>(
             &mut self.buf,
-            ((pid as i32) << 12) | ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | ((jump as i32) << 1) | 1,
+            ((pid as i32) << 12) | ((x & 0x1F) << 7) | (1 << 6) | ((jump as i32) << 5) | (z & 0x1F),
         );
         // 11 + 1 + 5 + 3 + 1 + 5 = 26 bits
         #[cfg(all(since_530, before_647))]
@@ -1109,7 +1109,7 @@ impl NpcInfo {
     #[cfg(all(since_254, before_274))]
     const BITS_ADD: usize = 14 + 11 + 5 + 5 + 1;
     #[cfg(all(since_274, before_530))]
-    const BITS_ADD: usize = 14 + 11 + 5 + 5 + 1 + 1;
+    const BITS_ADD: usize = 14 + 1 + 5 + 5 + 1 + 13;
     #[cfg(all(since_530, before_647))]
     const BITS_ADD: usize = 15 + 1 + 3 + 1 + 5 + 14 + 5;
     #[cfg(before_530)]
@@ -1330,9 +1330,13 @@ impl NpcInfo {
         #[cfg(all(since_274, before_530))]
         {
             let jump = s.flags & NpcSnapshot::JUMP != 0;
-            self.bw.pbit::<12>(
+            self.bw.pbit::<25>(
                 &mut self.buf,
-                ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | ((jump as i32) << 1) | 1,
+                ((nid as i32) << 11) | (1 << 10) | ((z & 0x1F) << 5) | (x & 0x1F),
+            );
+            self.bw.pbit::<14>(
+                &mut self.buf,
+                ((jump as i32) << 13) | (ntype as i32 & 0x1FFF),
             );
         }
         #[cfg(all(since_647, before_742))]

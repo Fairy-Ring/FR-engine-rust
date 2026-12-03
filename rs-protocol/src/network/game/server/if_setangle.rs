@@ -1,3 +1,41 @@
+#[cfg(before_530)]
+use crate::network::game::server::ServerProtMessage;
+#[cfg(before_530)]
+use crate::network::game::server_prot::ServerProt;
+#[cfg(before_530)]
+use crate::network::game::server_prot_message::ServerProtMessageInfo;
+#[cfg(before_530)]
+use crate::network::game::server_prot_priority::ServerProtPriority;
+#[cfg(before_530)]
+use rs_io::{Packet, PacketFrame};
+#[cfg(before_530)]
+use rs_protocol_macros::server_prot;
+
+#[cfg(before_530)]
+#[server_prot(IfSetAngle, Buffered, Fixed)]
+pub struct IfSetAngle {
+    pub com: u16,
+    pub x: u16,
+    pub y: u16,
+    pub zoom: u16,
+}
+
+#[cfg(before_530)]
+impl ServerProtMessage for IfSetAngle {
+    fn encode(&self, buf: &mut Packet) {
+        buf.p2_alt2(self.x);
+        buf.p2_alt3(self.com);
+        buf.p2_alt2(self.zoom);
+        buf.p2_alt1(self.y);
+    }
+
+    fn sizeof(&self) -> usize {
+        size_of_val(&self.com)
+            + size_of_val(&self.x)
+            + size_of_val(&self.y)
+            + size_of_val(&self.zoom)
+    }
+}
 #[cfg(since_530)]
 use crate::network::game::server_prot::ServerProt;
 #[cfg(since_530)]

@@ -16,7 +16,7 @@ pub struct IfSetColour {
 impl ServerProtMessage for IfSetColour {
     fn encode(&self, buf: &mut Packet) {
         buf.p2(self.com);
-        buf.p2(self.colour);
+        buf.p2_alt2(self.colour);
     }
 
     fn sizeof(&self) -> usize {

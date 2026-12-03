@@ -21,8 +21,8 @@ impl ClientProtMessage for OpObj2 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
         OpObj2 {
             x: buf.g2(),
-            z: buf.g2(),
-            obj: TypeId::from_g2(buf.g2()),
+            z: buf.g2_alt2(),
+            obj: TypeId::from_g2(buf.g2_alt3()),
         }
     }
 }

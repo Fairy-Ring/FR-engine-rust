@@ -13,10 +13,12 @@ impl InfoMessage for PlayerInfoChat<'_> {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
         buf.p1(self.colour);
         buf.p1(self.effects);
-        buf.p1(self.crown);
+        buf.p1_alt2(self.crown);
         #[cfg(before_647)]
-        buf.p1(self.bytes.len() as u8);
-        buf.pdata(self.bytes, 0, self.bytes.len());
+        buf.p1_alt1(self.bytes.len() as u8);
+        for &byte in self.bytes {
+            buf.p1_alt1(byte);
+        }
     }
 
     fn sizeof(&self) -> usize {

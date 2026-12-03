@@ -56,12 +56,14 @@ pub use crate::network::game::client::detect_modified_client::DetectModifiedClie
 pub use crate::network::game::client::event_applet_focus::EventAppletFocus;
 #[cfg(any(rev = "225", since_254))]
 pub use crate::network::game::client::event_camera_position::EventCameraPosition;
+pub use crate::network::game::client::event_has_window::EventHasWindow;
 #[cfg(since_647)]
 pub use crate::network::game::client::event_keyboard::EventKeyboard;
 #[cfg(since_254)]
 pub use crate::network::game::client::event_mouse_click::EventMouseClick;
 #[cfg(since_254)]
 pub use crate::network::game::client::event_mouse_move::EventMouseMove;
+pub use crate::network::game::client::event_synth_error::EventSynthError;
 #[cfg(before_274)]
 pub use crate::network::game::client::event_tracking::EventTracking;
 #[cfg(since_530)]
@@ -201,7 +203,7 @@ pub use crate::network::game::client::resume_p_clanforumqfcdialog::ResumePClanfo
 pub use crate::network::game::client::resume_p_countdialog::ResumePCountDialog;
 #[cfg(since_647)]
 pub use crate::network::game::client::resume_p_hsldialog::ResumePHslDialog;
-#[cfg(since_530)]
+#[cfg(before_647)]
 pub use crate::network::game::client::resume_p_namedialog::ResumePNameDialog;
 #[cfg(since_530)]
 pub use crate::network::game::client::resume_p_objdialog::ResumePObjDialog;
@@ -701,91 +703,88 @@ client_prot! {
     IgnoreListAdd = 255, // NXT naming
 }
 
-// TODO(M1-377): replace the borrowed 289 client opcodes with 377's table.
-#[cfg(any(rev = "289", rev = "377"))]
+#[cfg(rev = "377")]
 client_prot! {
-    OpObj2 = 4, // NXT naming
-    OpLoc1 = 10, // NXT naming
-    OpPlayer3 = 13, // NXT naming
-    OpPlayerU = 16, // NXT naming
-    OpNpc2 = 21, // NXT naming
-    OpObj5 = 22, // NXT naming
-    IdkSaveDesign = 27, // IF_PLAYERDESIGN
-    OpNpc4 = 30, // NXT naming
-    ClientCheat = 34, // NXT naming
-    OpHeld3 = 40, // name based on runescript trigger
-    InvButton1 = 44, // NXT has "IF_BUTTON1" but our interface system differs
-    OpLoc2 = 45, // NXT naming
-    AnticheatOpLogic5 = 46,
-    AnticheatOpLogic4 = 49,
-    OpPlayer2 = 51, // NXT naming
-    OpLoc4 = 53, // NXT naming
-    OpObjU = 55, // NXT naming
-    MoveOpClick = 67, // comes with OP packets, name based on other MOVE packets
-    OpPlayer5 = 69, // NXT naming
-    AnticheatOpLogic6 = 73,
-    OpHeld1 = 76, // name based on runescript trigger
-    OpHeld5 = 79, // name based on runescript trigger
-    AnticheatOpLogic2 = 81,
-    AnticheatCycleLogic5 = 85,
-    IfButton = 86, // NXT naming
-    AnticheatOpLogic9 = 88,
-    CloseModal = 93, // NXT naming
-    SendSnapshot = 94, // REPORT_ABUSE
-    OpObj1 = 97, // NXT naming
-    MessagePrivate = 107, // NXT naming
-    OpNpcT = 108, // NXT naming
-    OpObj3 = 110, // NXT naming
-    InvButton2 = 111, // NXT has "IF_BUTTON2" but our interface system differs
-    OpHeldT = 112, // name based on runescript trigger
-    AnticheatOpLogic3 = 122,
-    InvButton3 = 124, // NXT has "IF_BUTTON3" but our interface system differs
-    AnticheatCycleLogic3 = 125,
-    OpLoc5 = 126, // NXT naming
-    AnticheatCycleLogic1 = 130,
-    AnticheatOpLogic7 = 133,
-    AnticheatCycleLogic4 = 137,
-    OpPlayerT = 138, // NXT naming
-    IdleTimer = 145, // NXT naming
-    TutClickSide = 146,
-    OpObj4 = 147, // NXT naming
-    EventAppletFocus = 149,
-    AnticheatCycleLogic2 = 154,
-    MessagePublic = 156, // NXT naming
-    OpNpcU = 160, // NXT naming
-    ChatSetMode = 161, // NXT naming
-    ResumePauseButton = 166, // NXT naming
-    AnticheatOpLogic8 = 168,
-    OpHeld2 = 177, // name based on runescript trigger
-    OpNpc3 = 178, // NXT naming
-    ResumePCountDialog = 180, // NXT naming
-    NoTimeout = 181, // NXT naming
-    OpLocU = 184, // NXT naming
-    OpPlayer4 = 189, // NXT naming
-    OpHeld4 = 191, // name based on runescript trigger
-    IgnoreListAdd = 192, // NXT naming
-    EventCameraPosition = 193, // NXT naming
-    AnticheatOpLogic1 = 195,
-    OpLoc3 = 196, // NXT naming
-    OpHeldU = 200, // name based on runescript trigger
-    FriendListDel = 203, // NXT naming
-    MapBuildComplete = 214, // NXT naming
-    OpLocT = 218, // NXT naming
-    OpPlayer1 = 220, // NXT naming
-    EventMouseClick = 224, // NXT naming
-    InvButton5 = 227, // NXT has "IF_BUTTON5" but our interface system differs
-    EventMouseMove = 229,
-    AnticheatCycleLogic7 = 232,
-    MoveGameClick = 234, // NXT naming
-    FriendListAdd = 235, // NXT naming
-    MoveMinimapClick = 236, // NXT naming
-    OpObjT = 241, // NXT naming
-    OpNpc5 = 247, // NXT naming
-    InvButton4 = 248, // NXT has "IF_BUTTON4" but our interface system differs
-    IgnoreListDel = 251, // NXT naming
-    OpNpc1 = 252, // NXT naming
-    InvButtonD = 253, // NXT has "IF_BUTTOND" but our interface system differs
-    AnticheatCycleLogic6 = 255,
+    NoTimeout = 40,
+    IdleTimer = 202,
+    EventMouseClick = 19,
+    EventMouseMove = 171,
+    EventAppletFocus = 187,
+    EventCameraPosition = 140,
+    EventHasWindow = 78,
+    EventSynthError = 80,
+    AnticheatOpLogic1 = 95,
+    AnticheatOpLogic2 = 165,
+    AnticheatOpLogic3 = 157,
+    AnticheatOpLogic4 = 222,
+    AnticheatOpLogic5 = 126,
+    AnticheatCycleLogic1 = 244,
+    AnticheatCycleLogic2 = 168,
+    AnticheatCycleLogic3 = 197,
+    AnticheatCycleLogic4 = 173,
+    AnticheatCycleLogic5 = 248,
+    AnticheatCycleLogic6 = 22,
+    OpObj1 = 77,
+    OpObj2 = 100,
+    OpObj3 = 71,
+    OpObj4 = 54,
+    OpObj5 = 230,
+    OpObjT = 83,
+    OpObjU = 211,
+    OpNpc1 = 112,
+    OpNpc2 = 67,
+    OpNpc3 = 13,
+    OpNpc4 = 42,
+    OpNpc5 = 8,
+    OpNpcT = 104,
+    OpNpcU = 57,
+    OpLoc1 = 181,
+    OpLoc2 = 241,
+    OpLoc3 = 50,
+    OpLoc4 = 136,
+    OpLoc5 = 55,
+    OpLocT = 210,
+    OpLocU = 152,
+    OpPlayer1 = 245,
+    OpPlayer2 = 233,
+    OpPlayer3 = 194,
+    OpPlayer4 = 116,
+    OpPlayer5 = 45,
+    OpPlayerT = 31,
+    OpPlayerU = 143,
+    OpHeld1 = 203,
+    OpHeld2 = 24,
+    OpHeld3 = 161,
+    OpHeld4 = 228,
+    OpHeld5 = 4,
+    OpHeldT = 36,
+    OpHeldU = 1,
+    InvButton1 = 3,
+    InvButton2 = 177,
+    InvButton3 = 91,
+    InvButton4 = 231,
+    InvButton5 = 158,
+    IfButton = 79,
+    ResumePauseButton = 226,
+    CloseModal = 110,
+    ResumePCountDialog = 75,
+    TutClickSide = 119,
+    ResumePNameDialog = 206,
+    MapBuildComplete = 6,
+    MoveOpClick = 247,
+    SendSnapshot = 184,
+    MoveMinimapClick = 213,
+    InvButtonD = 123,
+    IgnoreListDel = 160,
+    IgnoreListAdd = 217,
+    IdkSaveDesign = 163,
+    ChatSetMode = 176,
+    MessagePrivate = 227,
+    FriendListDel = 141,
+    FriendListAdd = 120,
+    ClientCheat = 56,
+    MessagePublic = 49,
+    MoveGameClick = 28,
 }
 
 #[cfg(rev = "530")]

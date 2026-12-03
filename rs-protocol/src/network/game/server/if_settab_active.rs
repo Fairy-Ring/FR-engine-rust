@@ -12,7 +12,7 @@ pub struct IfSetTabActive {
 
 impl ServerProtMessage for IfSetTabActive {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.tab);
+        buf.p1_alt2(self.tab);
     }
 
     fn sizeof(&self) -> usize {

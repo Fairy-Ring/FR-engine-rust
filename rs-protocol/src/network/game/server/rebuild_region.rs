@@ -1,7 +1,8 @@
 //! `REBUILD_REGION` for revision 377 dynamic regions.
 //!
-//! TODO(M1-377): the opcode and field layout are the classic-377 module
-//! shape; Milestone 1 replaces the borrowed opcode/wire details.
+//! The client reads the centre zone, then a bit-packed 4 * 13 * 13 grid of
+//! optional 26-bit region templates, then the centre zone's Z coordinate.
+//! There are no per-mapsquare key blocks.
 
 #[cfg(since_377)]
 use crate::network::game::server_prot::ServerProt;
@@ -17,14 +18,15 @@ use rs_io::{Packet, PacketFrame};
 use rs_protocol_macros::server_prot;
 
 #[cfg(since_377)]
-const LOCAL_ORIGIN: u16 = 6 << 3;
-
-#[cfg(since_377)]
 #[server_prot(RebuildRegion, Immediate, VarShort)]
 pub struct RebuildRegion {
+    /// The centre zone's absolute X coordinate.
     pub player_x: u16,
+    /// The centre zone's absolute Z coordinate.
     pub player_z: u16,
+    /// Unused by the 377 wire format; kept for the engine's call site.
     pub player_plane: u8,
+    /// Level-major, then zone-X, then zone-Z: 4 * 13 * 13 entries.
     pub templates: Vec<Option<u32>>,
 }
 
@@ -60,20 +62,12 @@ impl RebuildRegion {
 #[cfg(since_377)]
 impl ServerProtMessage for RebuildRegion {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2_alt3(LOCAL_ORIGIN + (self.player_x & 7));
-        buf.p2_alt3(self.player_x >> 3);
-        buf.p1_alt3(self.player_plane);
-        buf.p2_alt3(LOCAL_ORIGIN + (self.player_z & 7));
+        buf.p2_alt2(self.player_x);
         self.encode_templates(buf);
-        buf.p2(self.player_z >> 3);
+        buf.p2_alt2(self.player_z);
     }
 
     fn sizeof(&self) -> usize {
-        size_of_val(&self.player_x)
-            + size_of_val(&self.player_x)
-            + size_of_val(&self.player_plane)
-            + size_of_val(&self.player_z)
-            + self.template_bytes()
-            + size_of_val(&self.player_z)
+        4 + self.template_bytes()
     }
 }

@@ -15,9 +15,9 @@ pub struct UpdateStat {
 #[cfg(before_530)]
 impl ServerProtMessage for UpdateStat {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.stat);
-        buf.p4(self.exp);
+        buf.p1_alt2(self.stat);
         buf.p1(self.lvl);
+        buf.p4(self.exp);
     }
 
     fn sizeof(&self) -> usize {

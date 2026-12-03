@@ -15,8 +15,8 @@ pub struct IfSetHide {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetHide {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
         buf.p1(self.hide as u8);
+        buf.p2(self.com);
     }
 
     fn sizeof(&self) -> usize {

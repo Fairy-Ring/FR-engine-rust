@@ -104,6 +104,30 @@ fn sizeof_matches_encode_for_every_server_packet() {
     );
     check(
         seen,
+        if_openfull::IfOpenFull {
+            overlay_component: 1,
+            main_component: 2,
+        },
+    );
+    check(
+        seen,
+        if_setangle::IfSetAngle {
+            com: 3,
+            x: 4,
+            y: 5,
+            zoom: 6,
+        },
+    );
+    check(
+        seen,
+        if_setrotation::IfSetRotation {
+            x_angle_speed: 7,
+            component: 8,
+            y_angle_speed: 9,
+        },
+    );
+    check(
+        seen,
         if_setcolour::IfSetColour {
             com: 6,
             colour: 0x7fff,
@@ -185,6 +209,7 @@ fn sizeof_matches_encode_for_every_server_packet() {
         },
     );
     check(seen, p_countdialog::PCountDialog);
+    check(seen, p_namedialog::PNameDialog);
 
     // Zone: locs
     check(
@@ -442,7 +467,7 @@ fn sizeof_matches_encode_for_every_server_packet() {
             val: -123456,
         },
     );
-    check(seen, varp_sync::VarpSync);
+    check(seen, reset_client_varcache::ResetClientVarCache);
     check(seen, reset_anims::ResetAnims);
     check(seen, set_multiway::SetMultiway { hide: true });
     check(seen, unset_map_flag::UnsetMapFlag);
@@ -506,11 +531,13 @@ fn sizeof_matches_encode_for_every_server_packet() {
     check(
         seen,
         last_login_info::LastLoginInfo {
-            ip: 0x7f00_0001,
-            login: 300,
-            recovery: 14,
-            messages: 2,
-            warn_members_in_non_members: true,
+            last_login_ip: 0x7f00_0001,
+            current_day: 300,
+            previous_login_day: 299,
+            days_since_password_change: 10,
+            days_since_recovery_change: 14,
+            unread_message_count: 2,
+            members_credit_days: 0,
         },
     );
     #[cfg(rev = "225")]

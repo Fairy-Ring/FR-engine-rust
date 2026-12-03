@@ -6,7 +6,7 @@ use rs_io::Packet;
 use rs_protocol_macros::client_prot;
 
 #[cfg_attr(before_254, client_prot(Fixed(4), ClientEvent))]
-#[cfg_attr(since_254, client_prot(Fixed(1), ClientEvent))]
+#[cfg_attr(since_254, client_prot(Fixed(3), ClientEvent))]
 pub struct AnticheatCycleLogic4;
 
 impl ClientProtMessage for AnticheatCycleLogic4 {

@@ -67,17 +67,17 @@ impl ServerProtMessage for UpdateInvFull<'_> {
         for obj in &self.objs[..max] {
             match obj {
                 None => {
-                    buf.p2(0);
-                    buf.p1(0);
+                    buf.p2_alt3(0);
+                    buf.p1_alt2(0);
                 }
                 Some(obj) => {
-                    buf.p2(obj.0.g2().saturating_add(1));
+                    buf.p2_alt3(obj.0.g2().saturating_add(1));
                     let count = obj.1;
                     if count >= u8::MAX as i32 {
-                        buf.p1(u8::MAX);
-                        buf.p4(count);
+                        buf.p1_alt2(u8::MAX);
+                        buf.p4_alt1(count);
                     } else {
-                        buf.p1(count as u8);
+                        buf.p1_alt2(count as u8);
                     }
                 }
             }

@@ -16,9 +16,9 @@ pub struct IfSetPosition {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetPosition {
     fn encode(&self, buf: &mut Packet) {
+        buf.p2_alt1(self.y);
+        buf.p2_alt1(self.x);
         buf.p2(self.com);
-        buf.p2(self.x);
-        buf.p2(self.y);
     }
 
     fn sizeof(&self) -> usize {

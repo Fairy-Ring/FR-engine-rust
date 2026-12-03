@@ -24,16 +24,16 @@ pub struct LocMerge {
 #[cfg(before_530)]
 impl ServerProtMessage for LocMerge {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.coord);
-        buf.p1(self.shape_angle);
         buf.p2(self.id.g2());
-        buf.p2(self.start);
-        buf.p2(self.end);
-        buf.p2(self.pid);
-        buf.p1(self.east as u8);
-        buf.p1(self.south as u8);
-        buf.p1(self.west as u8);
+        buf.p1(self.shape_angle);
+        buf.p1_alt2(self.west as u8);
+        buf.p1_alt1(self.coord);
+        buf.p1_alt1(self.east as u8);
+        buf.p2_alt2(self.end);
+        buf.p2_alt1(self.pid);
         buf.p1(self.north as u8);
+        buf.p1_alt1(self.south as u8);
+        buf.p2(self.start);
     }
 
     fn sizeof(&self) -> usize {

@@ -24,9 +24,9 @@ pub struct SetPlayerOp<'a> {
 #[cfg(all(since_254, before_530))]
 impl ServerProtMessage for SetPlayerOp<'_> {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.op);
-        buf.p1(self.primary);
+        buf.p1_alt2(self.op);
         buf.pjstr(self.value, STRING_TERMINATOR);
+        buf.p1(self.primary);
     }
 
     fn sizeof(&self) -> usize {

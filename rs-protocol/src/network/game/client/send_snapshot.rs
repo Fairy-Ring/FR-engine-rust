@@ -28,7 +28,7 @@ impl ClientProtMessage for SendSnapshot {
         SendSnapshot {
             offender: buf.g8s(),
             reason: buf.g1(),
-            mute: buf.g1() != 0,
+            mute: buf.g1() == 1,
         }
     }
 }

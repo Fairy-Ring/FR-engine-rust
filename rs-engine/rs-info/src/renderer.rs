@@ -5,6 +5,8 @@ use rs_io::Packet;
 use rs_protocol::network::game::info::health;
 #[cfg(since_647)]
 use rs_protocol::network::game::info::hit::Hit;
+#[cfg(before_530)]
+use rs_protocol::network::game::info::npc::damage::NpcInfoDamage2;
 use rs_protocol::network::game::info::npc::{
     anim::NpcInfoAnim, changetype::NpcInfoChangeType, damage::NpcInfoDamage,
     face_coord::NpcInfoFaceCoord, face_entity::NpcInfoFaceEntity, say::NpcInfoSay,
@@ -14,6 +16,8 @@ use rs_protocol::network::game::info::npc::{
 use rs_protocol::network::game::info::npc::{
     damage::NpcInfoDamage2, model_anims::NpcInfoModelAnims,
 };
+#[cfg(before_530)]
+use rs_protocol::network::game::info::player::damage::PlayerInfoDamage2;
 use rs_protocol::network::game::info::player::{
     anim::PlayerInfoAnim, appearance::PlayerInfoAppearance, chat::PlayerInfoChat,
     damage::PlayerInfoDamage, exactmove::PlayerInfoExactMove, face_coord::PlayerInfoFaceCoord,
@@ -646,7 +650,7 @@ impl PlayerRenderer {
         }
         #[cfg(all(since_244, before_530))]
         if masks & PlayerInfoProt::Damage2 as u16 != 0 {
-            let damage = PlayerInfoDamage {
+            let damage = PlayerInfoDamage2 {
                 damage: info.damage2_taken.unwrap() as u8,
                 damage_type: info.damage2_type.unwrap(),
                 current: info.damage2_current.unwrap(),
@@ -1199,7 +1203,7 @@ impl NpcRenderer {
         }
         #[cfg(all(since_244, before_530))]
         if masks & NpcInfoProt::Damage2 as u16 != 0 {
-            let damage = NpcInfoDamage {
+            let damage = NpcInfoDamage2 {
                 damage: info.damage2_taken.unwrap() as u8,
                 damage_type: info.damage2_type.unwrap(),
                 current: info.damage2_current.unwrap(),

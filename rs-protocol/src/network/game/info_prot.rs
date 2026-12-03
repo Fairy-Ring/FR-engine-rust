@@ -2,18 +2,17 @@
 #[repr(u16)]
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum PlayerInfoProt {
-    Appearance = 0x1,
-    Anim = 0x2,
-    FaceEntity = 0x4,
-    Say = 0x8,
-    Damage = 0x10,
-    FaceCoord = 0x20,
+    FaceEntity = 0x1,
+    FaceCoord = 0x2,
+    Appearance = 0x4,
+    Anim = 0x8,
+    Say = 0x10,
+    BigInfo = 0x20,
     Chat = 0x40,
-    BigInfo = 0x80,
-    SpotAnim = 0x100,
-    ExactMove = 0x200,
-    #[cfg(since_244)]
-    Damage2 = 0x400,
+    Damage2 = 0x80,
+    ExactMove = 0x100,
+    SpotAnim = 0x200,
+    Damage = 0x400,
 }
 
 #[cfg(rev = "530")]
@@ -118,16 +117,15 @@ impl PlayerInfoProt {
     #[inline]
     pub const fn to_index(self) -> usize {
         match self {
-            PlayerInfoProt::Appearance => 0,
-            PlayerInfoProt::Anim => 1,
-            PlayerInfoProt::FaceEntity => 2,
-            PlayerInfoProt::Say => 3,
-            PlayerInfoProt::Damage => 4,
-            PlayerInfoProt::FaceCoord => 5,
-            PlayerInfoProt::Chat => 6,
-            PlayerInfoProt::SpotAnim => 7,
-            PlayerInfoProt::ExactMove => 8,
-            #[cfg(since_244)]
+            PlayerInfoProt::Anim => 0,
+            PlayerInfoProt::Say => 1,
+            PlayerInfoProt::ExactMove => 2,
+            PlayerInfoProt::FaceEntity => 3,
+            PlayerInfoProt::FaceCoord => 4,
+            PlayerInfoProt::SpotAnim => 5,
+            PlayerInfoProt::Appearance => 6,
+            PlayerInfoProt::Damage => 7,
+            PlayerInfoProt::Chat => 8,
             PlayerInfoProt::Damage2 => 9,
             PlayerInfoProt::BigInfo => 255, // unused
         }
@@ -193,15 +191,14 @@ impl PlayerInfoProt {
 #[repr(u16)]
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum NpcInfoProt {
-    #[cfg(since_244)]
-    Damage2 = 0x1,
+    ChangeType = 0x1,
     Anim = 0x2,
-    FaceEntity = 0x4,
-    Say = 0x8,
-    Damage = 0x10,
-    ChangeType = 0x20,
-    SpotAnim = 0x40,
-    FaceCoord = 0x80,
+    SpotAnim = 0x4,
+    FaceCoord = 0x8,
+    Damage2 = 0x10,
+    Say = 0x20,
+    FaceEntity = 0x40,
+    Damage = 0x80,
 }
 
 #[cfg(rev = "530")]
@@ -299,17 +296,16 @@ impl NpcInfoProt {
     #[cfg(before_530)]
     #[inline]
     pub const fn to_index(self) -> usize {
-        let offset = cfg!(since_244) as usize;
         match self {
-            NpcInfoProt::Anim => offset,
-            NpcInfoProt::FaceEntity => offset + 1,
-            NpcInfoProt::Say => offset + 2,
-            NpcInfoProt::Damage => offset + 3,
-            NpcInfoProt::ChangeType => offset + 4,
-            NpcInfoProt::SpotAnim => offset + 5,
-            NpcInfoProt::FaceCoord => offset + 6,
+            NpcInfoProt::ChangeType => 0,
+            NpcInfoProt::FaceEntity => 1,
+            NpcInfoProt::Damage => 2,
+            NpcInfoProt::SpotAnim => 3,
+            NpcInfoProt::Say => 4,
+            NpcInfoProt::FaceCoord => 5,
+            NpcInfoProt::Anim => 6,
             #[cfg(since_244)]
-            NpcInfoProt::Damage2 => 0,
+            NpcInfoProt::Damage2 => 7,
         }
     }
 

@@ -26,9 +26,9 @@ pub struct OpLoc1 {
 impl ClientProtMessage for OpLoc1 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
         OpLoc1 {
-            x: buf.g2(),
-            z: buf.g2(),
-            loc: TypeId::from_g2(buf.g2()),
+            x: buf.g2_alt2(),
+            z: buf.g2_alt1(),
+            loc: TypeId::from_g2(buf.g2_alt1()),
         }
     }
 }

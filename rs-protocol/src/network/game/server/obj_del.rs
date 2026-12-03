@@ -16,8 +16,8 @@ pub struct ObjDel {
 #[cfg(before_530)]
 impl ServerProtMessage for ObjDel {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.coord);
-        buf.p2(self.id.g2());
+        buf.p2_alt2(self.id.g2());
+        buf.p1_alt1(self.coord);
     }
 
     fn sizeof(&self) -> usize {
