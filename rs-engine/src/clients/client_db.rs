@@ -11,9 +11,12 @@ pub use crate::save::safe_player_name;
 use crate::save::{PlayerProfile, load_binary};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
+use std::fs::File;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -21,12 +24,10 @@ use tracing::{error, info, warn};
 
 /// How long a world keeps serving without a confirmed database heartbeat.
 pub const DB_FENCE: Duration = Duration::from_secs(30);
-pub const TAKEOVER_AFTER_SECS: i32 = 60;
-pub const MAX_AUTH_RUNNING: usize = 1;
-pub const MAX_AUTH_WAITING: usize = 32;
 pub const MUTE_HOURS: i32 = 48;
 pub const AUTO_BAN_HOURS: i32 = 48;
-const SCHEMA_VERSION: i64 = 1;
+const BUSY_TIMEOUT_MS: u64 = 5000;
+const BUSY_RETRY_INTERVAL_MS: u64 = 25;
 
 /// The SQLite database and save-file location.
 #[derive(Clone, Debug)]
@@ -50,11 +51,7 @@ impl Default for DbConfig {
 #[derive(Clone, Debug)]
 pub struct DbClientConfig {
     pub db: DbConfig,
-    pub node_id: u8,
     pub auto_register: bool,
-    pub auto_migrate: bool,
-    /// Refuses a login while another account is online from the same browser.
-    pub block_multilog: bool,
 }
 
 /// A shared SQLite handle. WAL mode lets the social broker and the save task
@@ -70,6 +67,15 @@ impl std::fmt::Debug for Db {
     }
 }
 
+fn is_sqlite_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if inner.code == rusqlite::ErrorCode::DatabaseBusy
+                || (inner.extended_code & 0xff) == 5
+    )
+}
+
 impl Db {
     pub fn open(config: &DbConfig) -> Result<Self, String> {
         if let Some(parent) = config.path.parent()
@@ -79,6 +85,10 @@ impl Db {
         }
         let conn = Connection::open(&config.path)
             .map_err(|e| format!("{}: {e}", config.path.display()))?;
+        // The WAL lock upgrade may report SQLITE_BUSY without invoking the
+        // busy handler, so keep the timeout in place and retry the init batch.
+        conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
+            .map_err(|e| format!("setting SQLite busy timeout: {e}"))?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
@@ -93,43 +103,53 @@ impl Db {
     }
 
     fn init_schema(&self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_millis(BUSY_TIMEOUT_MS);
+        loop {
+            match self.try_init_schema() {
+                Ok(()) => return Ok(()),
+                Err(e) if is_sqlite_busy(&e) && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(BUSY_RETRY_INTERVAL_MS));
+                }
+                Err(e) => return Err(format!("initializing SQLite schema: {e}")),
+            }
+        }
+    }
+
+    fn try_init_schema(&self) -> Result<(), rusqlite::Error> {
         let conn = self.lock();
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS account (
-                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                 username       TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                 password       TEXT NOT NULL DEFAULT '',
-                 staffmodlevel  INTEGER NOT NULL DEFAULT 0,
-                 banned_until   INTEGER,
-                 muted_until    INTEGER,
-                 created_at     INTEGER NOT NULL DEFAULT 0
+                 id                INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                 username          TEXT NOT NULL,
+                 password          TEXT NOT NULL,
+                 registration_ip   TEXT,
+                 registration_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                 muted_until       DATETIME,
+                 banned_until      DATETIME,
+                 staffmodlevel     INTEGER NOT NULL DEFAULT 0,
+                 members           BOOLEAN NOT NULL DEFAULT false
              );
+             CREATE UNIQUE INDEX IF NOT EXISTS account_username_key
+                 ON account(username);
              CREATE TABLE IF NOT EXISTS friends (
                  owner  TEXT NOT NULL COLLATE NOCASE,
                  friend TEXT NOT NULL COLLATE NOCASE,
                  PRIMARY KEY (owner, friend)
              );
              CREATE TABLE IF NOT EXISTS ignores (
-                 owner  TEXT NOT NULL COLLATE NOCASE,
+                 owner   TEXT NOT NULL COLLATE NOCASE,
                  ignored TEXT NOT NULL COLLATE NOCASE,
                  PRIMARY KEY (owner, ignored)
              );
              CREATE TABLE IF NOT EXISTS schema_meta (
                  key   TEXT PRIMARY KEY,
                  value INTEGER NOT NULL
-             );",
+             );
+             INSERT INTO schema_meta(key, value) VALUES ('version', 1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
         )
-        .map_err(|e| format!("initializing SQLite schema: {e}"))?;
-        conn.execute(
-            "INSERT INTO schema_meta(key, value) VALUES ('version', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![SCHEMA_VERSION],
-        )
-        .map_err(|e| format!("recording schema version: {e}"))?;
-        Ok(())
     }
 
     pub fn journal_mode(&self) -> String {
@@ -137,20 +157,24 @@ impl Db {
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap_or_default()
     }
+}
 
+impl Db {
     fn account(&self, username: &str) -> Result<Option<AccountRow>, String> {
         self.lock()
             .query_row(
-                "SELECT password, staffmodlevel, banned_until, muted_until, created_at
+                "SELECT password, staffmodlevel, banned_until, muted_until,
+                        registration_date, members
                  FROM account WHERE username = ?1 COLLATE NOCASE",
                 params![username],
                 |row| {
                     Ok(AccountRow {
                         password: row.get(0)?,
                         staffmodlevel: row.get::<_, i64>(1)? as u8,
-                        banned_until: row.get(2)?,
-                        muted_until: row.get(3)?,
-                        created_at: row.get(4)?,
+                        banned_until: sql_time_to_ms(row.get_ref(2)?),
+                        muted_until: sql_time_to_ms(row.get_ref(3)?),
+                        registration_date: sql_time_to_ms(row.get_ref(4)?),
+                        members: row.get(5)?,
                     })
                 },
             )
@@ -159,12 +183,13 @@ impl Db {
     }
 
     fn create_account(&self, username: &str, password: &str) -> Result<(), String> {
-        let now = unix_ms();
+        let now = format_db_datetime(unix_ms());
         self.lock()
             .execute(
                 "INSERT OR IGNORE INTO account
-                 (username, password, staffmodlevel, banned_until, muted_until, created_at)
-                 VALUES (?1, ?2, 0, NULL, NULL, ?3)",
+                 (username, password, registration_ip, registration_date,
+                  staffmodlevel, members)
+                 VALUES (?1, ?2, NULL, ?3, 0, 1)",
                 params![username, password, now],
             )
             .map_err(|e| format!("creating account {username:?}: {e}"))?;
@@ -172,6 +197,7 @@ impl Db {
     }
 
     fn set_ban(&self, username: &str, until: Option<i64>) -> Result<(), String> {
+        let until = until.map(format_db_datetime);
         self.lock()
             .execute(
                 "UPDATE account SET banned_until = ?2 WHERE username = ?1 COLLATE NOCASE",
@@ -182,6 +208,7 @@ impl Db {
     }
 
     fn set_mute(&self, username: &str, until: Option<i64>) -> Result<(), String> {
+        let until = until.map(format_db_datetime);
         self.lock()
             .execute(
                 "UPDATE account SET muted_until = ?2 WHERE username = ?1 COLLATE NOCASE",
@@ -278,11 +305,165 @@ struct AccountRow {
     staffmodlevel: u8,
     banned_until: Option<i64>,
     muted_until: Option<i64>,
-    created_at: i64,
+    registration_date: Option<i64>,
+    members: bool,
 }
 
-pub fn prepare_schema(db: &Db, _auto_migrate: bool) -> Result<(), String> {
-    db.init_schema()
+/// Reads the portal's `YYYY-MM-DD HH:MM:SS` UTC form, an ISO-8601 `T`/`Z`
+/// variant, or a legacy integer epoch-millisecond value.
+fn sql_time_to_ms(value: rusqlite::types::ValueRef<'_>) -> Option<i64> {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(parse_db_datetime),
+        ValueRef::Integer(ms) => Some(ms),
+        ValueRef::Real(ms) => Some(ms as i64),
+        ValueRef::Null | ValueRef::Blob(_) => None,
+    }
+}
+
+fn parse_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut value = 0i64;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + i64::from(byte - b'0');
+    }
+    Some(value)
+}
+
+fn parse_db_datetime(value: &str) -> Option<i64> {
+    if !value.is_ascii() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b' ' | b'T')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = parse_digits(&bytes[0..4])?;
+    let month = parse_digits(&bytes[5..7])?;
+    let day = parse_digits(&bytes[8..10])?;
+    let hour = parse_digits(&bytes[11..13])?;
+    let minute = parse_digits(&bytes[14..16])?;
+    let second = parse_digits(&bytes[17..19])?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+
+    let mut rest = &value[19..];
+    let mut millis = 0i64;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let mut end = 0;
+        while end < fraction.len() && fraction.as_bytes()[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == 0 {
+            return None;
+        }
+        for i in 0..3 {
+            let digit = fraction
+                .as_bytes()
+                .get(i)
+                .filter(|byte| byte.is_ascii_digit())
+                .map_or(0, |byte| i64::from(byte - b'0'));
+            millis = millis * 10 + digit;
+        }
+        rest = &fraction[end..];
+    }
+    let offset_minutes = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if let Some(zone) = rest.strip_prefix('+') {
+        -parse_timezone(zone)?
+    } else {
+        let zone = rest.strip_prefix('-')?;
+        parse_timezone(zone)?
+    };
+    let local_seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some((local_seconds + offset_minutes * 60) * 1000 + millis)
+}
+
+fn parse_timezone(value: &str) -> Option<i64> {
+    if !value.is_ascii() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let (hour, minute) = match bytes.len() {
+        2 => (parse_digits(&bytes[0..2])?, 0),
+        4 => (parse_digits(&bytes[0..2])?, parse_digits(&bytes[2..4])?),
+        5 if bytes[2] == b':' => (parse_digits(&bytes[0..2])?, parse_digits(&bytes[3..5])?),
+        _ => return None,
+    };
+    (hour <= 23 && minute <= 59).then_some(hour * 60 + minute)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = [
+        31,
+        28 + i64::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day < 1 || day > month_days[(month - 1) as usize] {
+        return None;
+    }
+    let year = year - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let shifted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = shifted_month + if shifted_month < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month, day)
+}
+
+/// The portal's `toDbDate`: UTC text with no timezone suffix.
+fn format_db_datetime(epoch_ms: i64) -> String {
+    let seconds = epoch_ms.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let second_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = second_of_day / 3600;
+    let minute = (second_of_day % 3600) / 60;
+    let second = second_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
 fn save_path(dir: &Path, username: &str) -> PathBuf {
@@ -293,13 +474,22 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_extension("sav.tmp")
 }
 
-/// Writes `data` atomically: create, flush, then rename over the old save.
+/// Writes `data` atomically: create, flush to disk, then rename over the old
+/// save. The directory entry is only replaced after the bytes are durable.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     let tmp = temp_path(path);
-    fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let result = File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
     Ok(())
 }
 
@@ -393,8 +583,6 @@ pub enum AuthResult {
     },
     InvalidCredentials,
     Banned,
-    TooManyAttempts,
-    MultiLogging,
     Busy,
 }
 
@@ -404,8 +592,6 @@ impl AuthResult {
             Self::Accepted { .. } => return None,
             Self::InvalidCredentials => crate::LoginResponse::BadCredentials,
             Self::Banned => crate::LoginResponse::Banned,
-            Self::TooManyAttempts => crate::LoginResponse::TooManyAttempts,
-            Self::MultiLogging => crate::LoginResponse::IpLimit,
             Self::Busy => crate::LoginResponse::BadSave,
         })
     }
@@ -442,7 +628,6 @@ pub enum LoadResult {
 
 pub enum DbResponse {
     DbReady,
-    DbDisconnected,
     AuthResponse {
         login: u32,
         result: AuthResult,
@@ -488,18 +673,11 @@ pub enum ModOutcome {
 
 /// Runs the persistence event loop until the engine drops its sender.
 pub async fn db_client_task(
+    db: Db,
     config: DbClientConfig,
     mut request_rx: UnboundedReceiver<DbRequest>,
     response_tx: UnboundedSender<DbResponse>,
 ) {
-    let db = match Db::open(&config.db) {
-        Ok(db) => db,
-        Err(e) => {
-            error!("SQLite open failed: {e}");
-            let _ = response_tx.send(DbResponse::DbDisconnected);
-            return;
-        }
-    };
     crate::save::set_save_dir(config.db.save_dir.clone());
     info!(
         "SQLite WAL database ready at {} (saves in {})",
@@ -733,7 +911,11 @@ fn authenticate(db: &Db, config: &DbClientConfig, user37: u64, password: &str) -
     let muted_for = account
         .muted_until
         .and_then(|until| (until > now).then_some(Duration::from_millis((until - now) as u64)));
-    let age = Duration::from_millis(now.saturating_sub(account.created_at).max(0) as u64);
+    let age = account
+        .registration_date
+        .map_or(Duration::ZERO, |registered| {
+            Duration::from_millis(now.saturating_sub(registered).max(0) as u64)
+        });
     AuthResult::Accepted {
         staff_mod_level: account.staffmodlevel,
         muted_for,
@@ -742,7 +924,7 @@ fn authenticate(db: &Db, config: &DbClientConfig, user37: u64, password: &str) -
         unread_messages: 0,
         last_login: None,
         last_login_ip: None,
-        member: true,
+        member: account.members,
         jcoins: 0,
         played: Vec::new(),
     }
@@ -758,6 +940,7 @@ fn unix_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     fn test_dir(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -774,10 +957,7 @@ mod tests {
                 save_dir: dir.join("players"),
                 production,
             },
-            node_id: 10,
             auto_register: true,
-            auto_migrate: true,
-            block_multilog: false,
         }
     }
 
@@ -849,5 +1029,175 @@ mod tests {
             AuthResult::Banned
         ));
         let _ = fs::remove_dir_all(test_dir("production"));
+    }
+
+    #[test]
+    fn account_schema_matches_the_portal_contract() {
+        let config = test_config("portal-schema", false);
+        let db = Db::open(&config.db).unwrap();
+        let columns = {
+            let conn = db.lock();
+            let mut stmt = conn.prepare("PRAGMA table_info(account)").unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
+            rows.map(|row| row.unwrap()).collect::<Vec<_>>()
+        };
+        let expected = [
+            "id",
+            "username",
+            "password",
+            "registration_ip",
+            "registration_date",
+            "muted_until",
+            "banned_until",
+            "staffmodlevel",
+            "members",
+        ]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect::<Vec<_>>();
+        assert_eq!(columns, expected);
+        let _ = fs::remove_dir_all(test_dir("portal-schema"));
+    }
+
+    #[test]
+    fn fresh_db_startup_opens_persistence_and_broker() {
+        for case in 0..8 {
+            let name = format!("fresh-startup-{case}");
+            let config = test_config(&name, false);
+            let initialized = Db::open(&config.db).unwrap();
+            assert_eq!(initialized.journal_mode().to_ascii_lowercase(), "wal");
+            drop(initialized);
+
+            let persistence = Db::open(&config.db).unwrap();
+            let broker = Db::open(&config.db).unwrap();
+            assert_eq!(persistence.journal_mode().to_ascii_lowercase(), "wal");
+            assert_eq!(broker.journal_mode().to_ascii_lowercase(), "wal");
+            let _ = fs::remove_dir_all(test_dir(&name));
+        }
+    }
+
+    #[test]
+    fn concurrent_first_opens_never_report_sqlite_busy() {
+        for case in 0..8 {
+            let name = format!("fresh-race-{case}");
+            let config = test_config(&name, false);
+            let barrier = Arc::new(Barrier::new(3));
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let db_config = config.db.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(thread::spawn(move || {
+                    barrier.wait();
+                    Db::open(&db_config)
+                }));
+            }
+            barrier.wait();
+            for handle in handles {
+                match handle.join().unwrap() {
+                    Ok(db) => assert_eq!(db.journal_mode().to_ascii_lowercase(), "wal"),
+                    Err(e) => panic!("fresh open in {name} failed: {e}"),
+                }
+            }
+            let _ = fs::remove_dir_all(test_dir(&name));
+        }
+    }
+
+    #[test]
+    fn portal_datetimes_are_text_and_bans_mutes_expire() {
+        assert_eq!(format_db_datetime(0), "1970-01-01 00:00:00");
+        assert_eq!(parse_db_datetime("1970-01-01 00:00:00"), Some(0));
+        assert_eq!(parse_db_datetime("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_db_datetime("1970-01-01T01:00:00+01:00"), Some(0));
+        assert_eq!(parse_db_datetime("1969-12-31T19:00:00-05:00"), Some(0));
+        assert_eq!(parse_db_datetime("not a timestamp"), None);
+
+        let config = test_config("portal-times", true);
+        let db = Db::open(&config.db).unwrap();
+        let user37 = rs_util::base37::to_userhash("Portal Times");
+        let username = rs_util::base37::to_raw_username(user37);
+        create(&db, &username, "correct horse");
+        let config = DbClientConfig {
+            auto_register: false,
+            ..config
+        };
+
+        let future = unix_ms() + 120_000;
+        db.set_mute(&username, Some(future)).unwrap();
+        let stored: String = db
+            .lock()
+            .query_row(
+                "SELECT muted_until FROM account WHERE username = ?1",
+                params![username],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, format_db_datetime(future));
+        assert!(!stored.contains('T'));
+        assert!(matches!(
+            authenticate(&db, &config, user37, "correct horse"),
+            AuthResult::Accepted {
+                muted_for: Some(_),
+                ..
+            }
+        ));
+
+        db.set_mute(&username, Some(unix_ms() - 1_000)).unwrap();
+        assert!(matches!(
+            authenticate(&db, &config, user37, "correct horse"),
+            AuthResult::Accepted {
+                muted_for: None,
+                ..
+            }
+        ));
+
+        let future_ban = unix_ms() + 120_000;
+        db.set_ban(&username, Some(future_ban)).unwrap();
+        let stored_ban: String = db
+            .lock()
+            .query_row(
+                "SELECT banned_until FROM account WHERE username = ?1",
+                params![username],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_ban, format_db_datetime(future_ban));
+        assert!(!stored_ban.contains('T'));
+        assert!(matches!(
+            authenticate(&db, &config, user37, "correct horse"),
+            AuthResult::Banned
+        ));
+
+        db.set_ban(&username, Some(unix_ms() - 1_000)).unwrap();
+        assert!(matches!(
+            authenticate(&db, &config, user37, "correct horse"),
+            AuthResult::Accepted { .. }
+        ));
+        let _ = fs::remove_dir_all(test_dir("portal-times"));
+    }
+
+    #[test]
+    fn password_normalization_only_lowercases() {
+        assert_eq!(normalize_password(" A b "), " a b ");
+
+        let config = test_config("password-space", true);
+        let db = Db::open(&config.db).unwrap();
+        let user37 = rs_util::base37::to_userhash("Space User");
+        let username = rs_util::base37::to_raw_username(user37);
+        let hash = bcrypt::hash(" secret ", bcrypt::DEFAULT_COST).unwrap();
+        db.create_account(&username, &hash).unwrap();
+        let config = DbClientConfig {
+            auto_register: false,
+            ..config
+        };
+
+        assert!(matches!(
+            authenticate(&db, &config, user37, " secret "),
+            AuthResult::Accepted { .. }
+        ));
+        assert!(matches!(
+            authenticate(&db, &config, user37, "secret"),
+            AuthResult::InvalidCredentials
+        ));
+        let _ = fs::remove_dir_all(test_dir("password-space"));
     }
 }

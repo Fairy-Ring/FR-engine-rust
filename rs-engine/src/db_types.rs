@@ -174,5 +174,5 @@ pub fn is_typeable_password(password: &str) -> bool {
 /// The account-level form of a password: the portal stores bcrypt hashes of
 /// this normalized value.
 pub fn normalize_password(password: &str) -> String {
-    password.trim().to_lowercase()
+    password.to_lowercase()
 }

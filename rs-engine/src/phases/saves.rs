@@ -43,8 +43,6 @@ impl Engine {
     ///
     /// * `DbReady` -- marks the database as available, enabling logins, and
     ///   resends any logout save that failed while it was away.
-    /// * `DbDisconnected` -- marks the database as unavailable, rejects
-    ///   all pending logins with [`LoginResponse::LoginServerOffline`].
     /// * `AuthResponse` -- completes authentication for the pending login
     ///   it names. On success, records the player's staff level, from 647
     ///   sends the ether login check (`Engine::check_login`), and attempts
@@ -104,14 +102,6 @@ impl Engine {
                         .collect();
                     for user37 in failed {
                         self.send_logout_save(user37);
-                    }
-                }
-                DbResponse::DbDisconnected => {
-                    self.db_ready = false;
-                    warn!("DB disconnected - logins disabled");
-                    while !self.pending_logins.is_empty() {
-                        let idx = self.pending_logins.len() - 1;
-                        self.reject_pending_login(idx, LoginResponse::LoginServerOffline);
                     }
                 }
                 DbResponse::AuthResponse { login, result } => {

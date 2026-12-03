@@ -34,7 +34,7 @@ const MAX_INSTRUCTIONS: i32 = 500_000;
 /// handler fails.
 ///
 /// # Call Stack
-/// **Called by:** [`execute`], `LobbyPlayer::run_trigger` (rs-lobby/src/script.rs).
+/// **Called by:** [`execute`].
 /// **Calls:** `OpsRegistry::get`, individual opcode handler functions.
 pub fn run<K: HostKind>(
     state: &mut ScriptState,

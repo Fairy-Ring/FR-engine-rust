@@ -211,21 +211,22 @@ async fn main() -> Result<()> {
         save_dir: args.save_dir.clone(),
         production: args.production,
     };
+    // Bring the file to WAL and create the schema synchronously before any
+    // task or the social broker opens it. Two racing first opens on a fresh
+    // file can otherwise hit SQLITE_BUSY before busy_timeout applies.
+    let persistence_db = Db::open(&db_config).map_err(anyhow::Error::msg)?;
+    let broker_db = Db::open(&db_config).map_err(anyhow::Error::msg)?;
     let (db_tx, db_rx) = mpsc::unbounded_channel::<DbRequest>();
     let (db_resp_tx, db_resp_rx) = mpsc::unbounded_channel::<DbResponse>();
     spawn(db_client_task(
+        persistence_db,
         DbClientConfig {
             db: db_config.clone(),
-            node_id: args.node_id,
             auto_register: !args.production,
-            auto_migrate: true,
-            block_multilog: false,
         },
         db_rx,
         db_resp_tx,
     ));
-
-    let broker_db = Db::open(&db_config).map_err(anyhow::Error::msg)?;
     let (ether_tx, outbound_rx) = mpsc::unbounded_channel::<EtherOutbound>();
     let (inbound_tx, ether_rx) = mpsc::unbounded_channel::<EtherInbound>();
     let (ready_tx, ready_rx) = oneshot::channel();

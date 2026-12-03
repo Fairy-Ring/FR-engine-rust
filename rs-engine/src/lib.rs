@@ -27,8 +27,7 @@ pub use self::core::{CycleResult, Engine, LoginRequest, TickStats, init_collisio
 pub use active_player::mute_deadline;
 pub use clients::client_db::{
     AuthResult, DB_FENCE, Db, DbClientConfig, DbConfig, DbRequest, DbResponse, LoadResult,
-    MAX_AUTH_RUNNING, MAX_AUTH_WAITING, ModOutcome, SaveOutcome, SyncOutcome, TAKEOVER_AFTER_SECS,
-    db_client_task, prepare_schema, safe_player_name,
+    ModOutcome, SaveOutcome, SyncOutcome, db_client_task, safe_player_name,
 };
 pub use clients::client_ether::{
     Broker, EtherInbound, EtherOutbound, EtherRegistration, EtherSession, ether_client_task,
