@@ -1,4 +1,4 @@
-use rs_db::ScriptErrorLog;
+use crate::db_types::ScriptErrorLog;
 use rs_vm::engine::ScriptFault;
 use rustc_hash::FxHashMap;
 use tracing::warn;

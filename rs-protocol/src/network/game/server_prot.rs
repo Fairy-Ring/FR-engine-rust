@@ -380,7 +380,8 @@ server_prot! {
     UpdateFriendList = 247, // NXT naming
 }
 
-#[cfg(rev = "289")]
+// TODO(M1-377): replace the borrowed 289 server opcodes with 377's table.
+#[cfg(any(rev = "289", rev = "377"))]
 server_prot! {
     TutOpen = 12,
     ChatFilterSettings = 13, // NXT naming
@@ -452,6 +453,8 @@ server_prot! {
     SetMultiway = 247,
     IfOpenSide = 252,
     LastLoginInfo = 253, // NXT naming
+    // TODO(M1-377): replace this placeholder with the 377 REBUILD_REGION opcode.
+    RebuildRegion = 0,
 }
 
 #[cfg(rev = "530")]

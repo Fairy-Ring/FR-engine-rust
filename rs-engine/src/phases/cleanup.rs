@@ -48,10 +48,10 @@ impl Engine {
         self.reset_players();
         self.reset_npcs();
         // Before the despawned npcs go, so a freed region's go with them.
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         self.free_empty_regions();
         self.remove_despawned_npcs();
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         self.drop_region_zones();
         self.reset_shared_invs();
         self.restock_invs();
@@ -207,7 +207,7 @@ impl Engine {
     /// * Modifies item counts in shared inventories.
     fn restock_invs(&mut self) {
         let tick = self.clock;
-        let cache = self.cache;
+        let cache = &self.cache;
         for (&inv_id, inv) in &mut self.invs {
             let inv_type = match cache.invs.get_by_id(inv_id) {
                 Some(t) => t,

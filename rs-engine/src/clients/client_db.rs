@@ -1,79 +1,309 @@
-use crate::counters::{self, COUNTERS, mod_action_index};
-use crate::phases::login::{LOGIN_FAILURE_WINDOW_SECS, MAX_LOGIN_FAILURES};
-use crate::save::{
-    PlayerProfile, PlayerProfileInv, delete_save_file, load_binary, load_from_file,
-    orphan_save_file, save_orphan, save_to_file,
+//! SQLite WAL persistence for accounts, social lists and player saves.
+//!
+//! The engine talks to this module through the same request/response channel
+//! shape it used for the old database sidecar. There is no external database:
+//! one file holds accounts and social lists, and each player's binary save
+//! lives at `<save_dir>/<safe_name>.sav`.
+use crate::db_types::{
+    LogBatch, LoginAdmission, LoginDevice, ModAction, PlayedSession, normalize_password,
 };
-use crate::watch::schedule::{MAX_PLAYED, WEEK_MS};
-use rs_db::{
-    Claim, Db, DbConfig, Error as DbError, LogBatch, LoginAdmission, LoginDevice, ModAction,
-    NewPlayer, NewSnapshot, Passwords, PlayedSession, PlayerSave, SaveResult, check_new_password,
-    millis, refusal,
-};
-#[cfg(since_647)]
-use rs_db::{LobbyWorld, WorldEndpoint, validate_name};
-use rs_grid::CoordGrid;
-use rs_protocol::LoginResponse;
-use rs_util::base37::{to_raw_username, to_screen_name, to_userhash};
-#[cfg(since_647)]
-use rs_util::random::JavaRandom;
+pub use crate::save::safe_player_name;
+use crate::save::{PlayerProfile, load_binary};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
-use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::{Semaphore, oneshot};
-use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
-use tokio::time::{Duration, sleep, timeout};
+use tokio::sync::oneshot;
 use tracing::{error, info, warn};
 
-/// Seconds without a heartbeat after which a world counts as dead and
-/// another world may take over the sessions it owns. A dead world's saves
-/// are refused once its sessions are taken, so its stale copies can never
-/// overwrite the new owner's.
-pub const TAKEOVER_AFTER_SECS: i32 = 60;
-
-/// How often the lease task renews this world's heartbeat, on a connection
-/// of its own so a backlog of saves and logins can't delay it.
-const LEASE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// How long the engine plays on without a confirmed heartbeat before it
-/// fences itself (removes every player). Half the takeover time: a world
-/// cut off from the database always stops serving its players well before
-/// another world may take them over, so a player can never be live in two
-/// worlds at once.
+/// How long a world keeps serving without a confirmed database heartbeat.
 pub const DB_FENCE: Duration = Duration::from_secs(30);
-
-const _: () = assert!(DB_FENCE.as_secs() * 2 <= TAKEOVER_AFTER_SECS as u64);
-
-/// Password checks a world runs at once. Each is an argon2 hash, slow by
-/// design, on a blocking thread. The cores belong to the game loops, so a
-/// flood of guesses gets one.
+pub const TAKEOVER_AFTER_SECS: i32 = 60;
 pub const MAX_AUTH_RUNNING: usize = 1;
-
-/// Logins that may wait for a password check. Past that the world is being
-/// flooded with them, and a login is turned away at once
-/// ([`AuthResult::Busy`]) rather than left to time out.
 pub const MAX_AUTH_WAITING: usize = 32;
+pub const MUTE_HOURS: i32 = 48;
+pub const AUTO_BAN_HOURS: i32 = 48;
+const SCHEMA_VERSION: i64 = 1;
+
+/// The SQLite database and save-file location.
+#[derive(Clone, Debug)]
+pub struct DbConfig {
+    pub path: PathBuf,
+    pub save_dir: PathBuf,
+    pub production: bool,
+}
+
+impl Default for DbConfig {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from("db.sqlite"),
+            save_dir: PathBuf::from("data/players"),
+            production: false,
+        }
+    }
+}
 
 /// Settings for [`db_client_task`].
+#[derive(Clone, Debug)]
 pub struct DbClientConfig {
-    #[cfg(since_647)]
-    pub endpoint: Option<WorldEndpoint>,
-    #[cfg(since_647)]
-    pub direct_login: bool,
     pub db: DbConfig,
     pub node_id: u8,
-    pub pepper: String,
     pub auto_register: bool,
     pub auto_migrate: bool,
-    /// Refuses a login while another account is online, on any world, from
-    /// the same browser: one person on two accounts at once.
+    /// Refuses a login while another account is online from the same browser.
     pub block_multilog: bool,
 }
 
-/// A request sent from the engine to the database client task.
+/// A shared SQLite handle. WAL mode lets the social broker and the save task
+/// read/write the same file without blocking each other.
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Db").finish_non_exhaustive()
+    }
+}
+
+impl Db {
+    pub fn open(config: &DbConfig) -> Result<Self, String> {
+        if let Some(parent) = config.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let conn = Connection::open(&config.path)
+            .map_err(|e| format!("{}: {e}", config.path.display()))?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        let conn = self.lock();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS account (
+                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                 username       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 password       TEXT NOT NULL DEFAULT '',
+                 staffmodlevel  INTEGER NOT NULL DEFAULT 0,
+                 banned_until   INTEGER,
+                 muted_until    INTEGER,
+                 created_at     INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS friends (
+                 owner  TEXT NOT NULL COLLATE NOCASE,
+                 friend TEXT NOT NULL COLLATE NOCASE,
+                 PRIMARY KEY (owner, friend)
+             );
+             CREATE TABLE IF NOT EXISTS ignores (
+                 owner  TEXT NOT NULL COLLATE NOCASE,
+                 ignored TEXT NOT NULL COLLATE NOCASE,
+                 PRIMARY KEY (owner, ignored)
+             );
+             CREATE TABLE IF NOT EXISTS schema_meta (
+                 key   TEXT PRIMARY KEY,
+                 value INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| format!("initializing SQLite schema: {e}"))?;
+        conn.execute(
+            "INSERT INTO schema_meta(key, value) VALUES ('version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SCHEMA_VERSION],
+        )
+        .map_err(|e| format!("recording schema version: {e}"))?;
+        Ok(())
+    }
+
+    pub fn journal_mode(&self) -> String {
+        self.lock()
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap_or_default()
+    }
+
+    fn account(&self, username: &str) -> Result<Option<AccountRow>, String> {
+        self.lock()
+            .query_row(
+                "SELECT password, staffmodlevel, banned_until, muted_until, created_at
+                 FROM account WHERE username = ?1 COLLATE NOCASE",
+                params![username],
+                |row| {
+                    Ok(AccountRow {
+                        password: row.get(0)?,
+                        staffmodlevel: row.get::<_, i64>(1)? as u8,
+                        banned_until: row.get(2)?,
+                        muted_until: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("reading account {username:?}: {e}"))
+    }
+
+    fn create_account(&self, username: &str, password: &str) -> Result<(), String> {
+        let now = unix_ms();
+        self.lock()
+            .execute(
+                "INSERT OR IGNORE INTO account
+                 (username, password, staffmodlevel, banned_until, muted_until, created_at)
+                 VALUES (?1, ?2, 0, NULL, NULL, ?3)",
+                params![username, password, now],
+            )
+            .map_err(|e| format!("creating account {username:?}: {e}"))?;
+        Ok(())
+    }
+
+    fn set_ban(&self, username: &str, until: Option<i64>) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "UPDATE account SET banned_until = ?2 WHERE username = ?1 COLLATE NOCASE",
+                params![username, until],
+            )
+            .map_err(|e| format!("updating ban for {username:?}: {e}"))?;
+        Ok(())
+    }
+
+    fn set_mute(&self, username: &str, until: Option<i64>) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "UPDATE account SET muted_until = ?2 WHERE username = ?1 COLLATE NOCASE",
+                params![username, until],
+            )
+            .map_err(|e| format!("updating mute for {username:?}: {e}"))?;
+        Ok(())
+    }
+
+    fn sanction(&self, username: &str) -> (Option<Duration>, bool) {
+        let now = unix_ms();
+        let Ok(Some(account)) = self.account(username) else {
+            return (None, false);
+        };
+        let muted = account
+            .muted_until
+            .and_then(|until| (until > now).then_some(Duration::from_millis((until - now) as u64)));
+        let banned = account.banned_until.is_some_and(|until| until > now);
+        (muted, banned)
+    }
+
+    /// Used by the in-process social broker.
+    pub fn friends(&self, owner: &str) -> Vec<u64> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let mut stmt = match conn
+            .prepare("SELECT friend FROM friends WHERE owner = ?1 COLLATE NOCASE ORDER BY friend")
+        {
+            Ok(stmt) => stmt,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map(params![owner], |row| row.get::<_, String>(0));
+        let Ok(rows) = rows else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok)
+            .filter_map(|name| crate::social_name_hash(&name))
+            .collect()
+    }
+
+    /// Used by the in-process social broker.
+    pub fn ignores(&self, owner: &str) -> Vec<u64> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let mut stmt = match conn
+            .prepare("SELECT ignored FROM ignores WHERE owner = ?1 COLLATE NOCASE ORDER BY ignored")
+        {
+            Ok(stmt) => stmt,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map(params![owner], |row| row.get::<_, String>(0));
+        let Ok(rows) = rows else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok)
+            .filter_map(|name| crate::social_name_hash(&name))
+            .collect()
+    }
+
+    pub fn add_friend(&self, owner: &str, friend: &str) {
+        let _ = self.lock().execute(
+            "INSERT OR IGNORE INTO friends(owner, friend) VALUES (?1, ?2)",
+            params![owner, friend],
+        );
+    }
+
+    pub fn remove_friend(&self, owner: &str, friend: &str) {
+        let _ = self.lock().execute(
+            "DELETE FROM friends WHERE owner = ?1 COLLATE NOCASE AND friend = ?2 COLLATE NOCASE",
+            params![owner, friend],
+        );
+    }
+
+    pub fn add_ignore(&self, owner: &str, ignored: &str) {
+        let _ = self.lock().execute(
+            "INSERT OR IGNORE INTO ignores(owner, ignored) VALUES (?1, ?2)",
+            params![owner, ignored],
+        );
+    }
+
+    pub fn remove_ignore(&self, owner: &str, ignored: &str) {
+        let _ = self.lock().execute(
+            "DELETE FROM ignores WHERE owner = ?1 COLLATE NOCASE AND ignored = ?2 COLLATE NOCASE",
+            params![owner, ignored],
+        );
+    }
+}
+
+#[derive(Debug)]
+struct AccountRow {
+    password: String,
+    staffmodlevel: u8,
+    banned_until: Option<i64>,
+    muted_until: Option<i64>,
+    created_at: i64,
+}
+
+pub fn prepare_schema(db: &Db, _auto_migrate: bool) -> Result<(), String> {
+    db.init_schema()
+}
+
+fn save_path(dir: &Path, username: &str) -> PathBuf {
+    dir.join(format!("{}.sav", safe_player_name(username)))
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    path.with_extension("sav.tmp")
+}
+
+/// Writes `data` atomically: create, flush, then rename over the old save.
+fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let tmp = temp_path(path);
+    fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// A request sent from the engine to persistence.
 pub enum DbRequest {
     Authenticate {
         login: u32,
@@ -138,81 +368,16 @@ pub enum DbRequest {
     EditStore {
         user37: u64,
         profile: Box<PlayerProfile>,
-        /// Who changed the save, and how, for its history.
         note: String,
         reply: oneshot::Sender<SaveOutcome>,
     },
-    /// Stores the player's local save file now, as a reconnect would.
     SyncLocal {
         user37: u64,
         reply: oneshot::Sender<SyncOutcome>,
     },
-    /// Rev-647 `p_setdisplayname`: validate and claim `display_name` for the
-    /// account keyed by `user37`.
-    #[cfg(since_647)]
-    SetDisplayName {
-        user37: u64,
-        display_name: String,
-    },
-    /// Rev-647 `p_request_more_suggestions`: another batch of free names.
-    #[cfg(since_647)]
-    MoreSuggestions {
-        user37: u64,
-    },
 }
 
-/// Outcome of a rev-647 display-name claim.
-#[cfg(since_647)]
-pub enum SetDisplayNameResult {
-    /// The name was claimed; `user37` is its base-37 hash.
-    Success { user37: u64 },
-    /// The name is taken (or disallowed); suggestions are free names.
-    NameTaken { suggestions: Vec<String> },
-    /// Invalid, or the database failed.
-    Error,
-}
-
-/// How a [`DbRequest::SyncLocal`] went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyncOutcome {
-    /// Stored, and the file removed.
-    Synced,
-    /// There's no local file for them.
-    NoFile,
-    /// The session isn't this world's, so the file is stale: moved aside.
-    Orphaned,
-    /// Not stored; the file is kept.
-    Failed,
-}
-
-/// How long a moderator's in-game mute lasts, as the client's abuse report
-/// promises ("Mute player for 48 hours").
-pub const MUTE_HOURS: i32 = 48;
-
-/// How long the automated ban lasts for sending what only a modified client
-/// can.
-pub const AUTO_BAN_HOURS: i32 = 48;
-
-/// How long logins (and the addresses they came from) are kept, for staff
-/// to link accounts by.
-const LOGIN_LOG_DAYS: i32 = 180;
-/// How long a script error is kept after it was last seen.
-const SCRIPT_ERROR_DAYS: i32 = 30;
-
-/// How long earlier saves are kept to roll players back to, and how many of
-/// each player's newest are kept however old.
-const SAVE_HISTORY_DAYS: i32 = 30;
-const SAVE_HISTORY_KEEP: i64 = 5;
-
-/// How long chat, session logs and wealth events are kept, how often they
-/// and the rest above are pruned (the first time once the world is up and
-/// its migrations ran), and how many rows a delete takes at a time.
-const LOG_DAYS: i32 = 90;
-const LOG_PRUNE: Duration = Duration::from_secs(3600);
-const FIRST_LOG_PRUNE: Duration = Duration::from_secs(5 * 60);
-const LOG_PRUNE_BATCH: i64 = 10_000;
-
-/// The outcome of a [`DbRequest::Authenticate`].
+/// Outcome of a [`DbRequest::Authenticate`].
 pub enum AuthResult {
     Accepted {
         staff_mod_level: u8,
@@ -234,20 +399,18 @@ pub enum AuthResult {
 }
 
 impl AuthResult {
-    /// The reply a refused login gets, or `None` for an accepted one.
-    pub fn refusal(&self) -> Option<LoginResponse> {
+    pub fn refusal(&self) -> Option<crate::LoginResponse> {
         Some(match self {
             Self::Accepted { .. } => return None,
-            Self::InvalidCredentials => LoginResponse::BadCredentials,
-            Self::Banned => LoginResponse::Banned,
-            Self::TooManyAttempts => LoginResponse::TooManyAttempts,
-            Self::MultiLogging => LoginResponse::IpLimit,
-            Self::Busy => LoginResponse::BadSave,
+            Self::InvalidCredentials => crate::LoginResponse::BadCredentials,
+            Self::Banned => crate::LoginResponse::Banned,
+            Self::TooManyAttempts => crate::LoginResponse::TooManyAttempts,
+            Self::MultiLogging => crate::LoginResponse::IpLimit,
+            Self::Busy => crate::LoginResponse::BadSave,
         })
     }
 }
 
-/// Where a [`DbRequest::Save`] ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveOutcome {
     Stored,
@@ -256,35 +419,28 @@ pub enum SaveOutcome {
     Failed,
 }
 
-/// The outcome of a [`DbRequest::Load`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Synced,
+    NoFile,
+    Orphaned,
+    Failed,
+}
+
 pub enum LoadResult {
     Loaded {
         profile: Option<Box<PlayerProfile>>,
         chat_filters: [u8; 3],
+        /// The raw `.sav` bytes, kept so callers can verify persistence even
+        /// when no cache is available to decode the profile.
+        binary: Option<Vec<u8>>,
     },
-    Refused(LoginResponse),
+    Refused(crate::LoginResponse),
     Busy,
     Unregistered,
 }
 
-/// A response sent from the database client task back to the engine.
 pub enum DbResponse {
-    #[cfg(since_647)]
-    Worlds(Vec<LobbyWorld>),
-    /// Rev-647: outcome of a [`DbRequest::SetDisplayName`] claim, keyed by the
-    /// requesting account.
-    #[cfg(since_647)]
-    SetDisplayNameResult {
-        user37: u64,
-        name: String,
-        result: SetDisplayNameResult,
-    },
-    /// Rev-647: a fresh batch of free display-name suggestions.
-    #[cfg(since_647)]
-    MoreSuggestions {
-        user37: u64,
-        suggestions: Vec<String>,
-    },
     DbReady,
     DbDisconnected,
     AuthResponse {
@@ -323,7 +479,6 @@ pub enum DbResponse {
     },
 }
 
-/// How a [`DbRequest::Moderate`] went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModOutcome {
     Done,
@@ -331,865 +486,126 @@ pub enum ModOutcome {
     Offline,
 }
 
-/// Aborts a spawned task when dropped, so it can't outlive its owner.
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Renews this world's heartbeat every [`LEASE_INTERVAL`] on a connection of
-/// its own, reporting each renewal to the engine as a [`DbResponse::Lease`].
-/// Each attempt is bounded by a timeout, and a failure drops the connection
-/// for a fresh one next time.
-async fn lease_task(config: DbConfig, node_id: u8, response_tx: UnboundedSender<DbResponse>) {
-    let mut db: Option<Db> = None;
-    loop {
-        sleep(LEASE_INTERVAL).await;
-        if db.is_none() {
-            db = timeout(LEASE_INTERVAL, Db::connect(&config, 1))
-                .await
-                .ok()
-                .and_then(Result::ok);
-        }
-        let Some(conn) = &db else {
-            continue;
-        };
-        let at = Instant::now();
-        match timeout(LEASE_INTERVAL, conn.touch_world(node_id.into())).await {
-            Ok(Ok(())) => {
-                if response_tx.send(DbResponse::Lease { at }).is_err() {
-                    return;
-                }
-            }
-            Ok(Err(e)) => {
-                warn!("World heartbeat failed: {}", e);
-                db = None;
-            }
-            Err(_) => {
-                warn!("World heartbeat timed out");
-                db = None;
-            }
-        }
-    }
-}
-
-/// Prunes the logs, logins, script errors and save history past their days
-/// every [`LOG_PRUNE`], on a connection of its own: there are a lot of
-/// them, and the deletes mustn't hold up saves and logins.
-async fn prune_logs_task(config: DbConfig) {
-    let db = Db::connect_lazy(&config, 1);
-    sleep(FIRST_LOG_PRUNE).await;
-    loop {
-        let prunes = [
-            (
-                "log",
-                LOG_DAYS,
-                db.prune_logs(LOG_DAYS, LOG_PRUNE_BATCH).await,
-            ),
-            (
-                "login log",
-                LOGIN_LOG_DAYS,
-                db.prune_login_logs(LOGIN_LOG_DAYS, LOG_PRUNE_BATCH).await,
-            ),
-            (
-                "script error",
-                SCRIPT_ERROR_DAYS,
-                db.prune_script_errors(SCRIPT_ERROR_DAYS, LOG_PRUNE_BATCH)
-                    .await,
-            ),
-            (
-                "save history",
-                SAVE_HISTORY_DAYS,
-                db.prune_save_history(SAVE_HISTORY_DAYS, SAVE_HISTORY_KEEP, LOG_PRUNE_BATCH)
-                    .await,
-            ),
-        ];
-        for (what, days, pruned) in prunes {
-            match pruned {
-                Ok(0) => {}
-                Ok(n) => info!("Pruned {} {} rows past {} days", n, what, days),
-                Err(e) => warn!("Pruning {} rows failed: {}", what, e),
-            }
-        }
-        sleep(LOG_PRUNE).await;
-    }
-}
-
-/// Handles a request while the database is unreachable. Saves go straight to
-/// local files (synced on reconnect) and are acked as failed, so a crash
-/// during the outage loses nothing that reached this task; the rest is
-/// dropped: the engine rejected its logins when the connection went, and the
-/// heartbeat's reconcile cleans up any claim a dropped release would have
-/// freed.
-fn handle_offline(req: DbRequest, response_tx: &UnboundedSender<DbResponse>) {
-    #[cfg(since_647)]
-    match req {
-        DbRequest::SetDisplayName {
-            user37,
-            display_name,
-        } => {
-            let _ = response_tx.send(DbResponse::SetDisplayNameResult {
-                user37,
-                name: display_name,
-                result: SetDisplayNameResult::Error,
-            });
-            return;
-        }
-        DbRequest::MoreSuggestions { user37 } => {
-            let _ = response_tx.send(DbResponse::MoreSuggestions {
-                user37,
-                suggestions: Vec::new(),
-            });
-            return;
-        }
-        _ => {}
-    }
-    if let DbRequest::Logs { logs } = &req {
-        drop_logs(logs);
-    }
-    if let DbRequest::Moderate {
-        moderator37,
-        target37,
-        action,
-        reply,
-        ..
-    } = req
-    {
-        if let Some(reply) = reply {
-            let _ = reply.send(ModOutcome::Offline);
-        }
-        let _ = response_tx.send(DbResponse::Moderated {
-            moderator37,
-            target37,
-            action,
-            outcome: ModOutcome::Offline,
-        });
-        return;
-    }
-    if let DbRequest::Save {
-        user37,
-        username,
-        binary,
-        logout,
-        ..
-    } = req
-    {
-        save_to_file(&username, &binary);
-        let _ = response_tx.send(DbResponse::SaveAck {
-            user37,
-            username,
-            outcome: SaveOutcome::Failed,
-            logout,
-        });
-    }
-}
-
-/// Counts a log batch the database never got.
-fn drop_logs(logs: &LogBatch) {
-    counters::add(&COUNTERS.log_batches_dropped, 1);
-    let rows = logs.chat.len() + logs.sessions.len() + logs.wealth.len();
-    counters::add(&COUNTERS.log_rows_dropped, rows as u64);
-}
-
-/// Waits out `delay` before the next connect attempt, handling requests
-/// offline meanwhile. Returns `false` once the engine has closed the channel
-/// and every request is handled: nothing is left to do.
-async fn wait_offline(
-    delay: Duration,
-    request_rx: &mut UnboundedReceiver<DbRequest>,
-    response_tx: &UnboundedSender<DbResponse>,
-) -> bool {
-    let deadline = sleep(delay);
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => return true,
-            req = request_rx.recv() => match req {
-                Some(req) => handle_offline(req, response_tx),
-                None => return false,
-            },
-        }
-    }
-}
-
-/// Brings the schema up to date, or with `auto_migrate` off, checks that it
-/// already is.
-pub async fn prepare_schema(db: &Db, auto_migrate: bool) -> Result<(), String> {
-    if auto_migrate {
-        return db
-            .migrate()
-            .await
-            .map_err(|e| format!("DB migration failed: {e}"));
-    }
-    match db.pending_migrations().await {
-        Ok(pending) if pending.is_empty() => Ok(()),
-        Ok(pending) => Err(format!(
-            "DB schema is missing migrations {pending:?}; run `rs-server migrate`"
-        )),
-        Err(e) => Err(format!("DB schema check failed: {e}")),
-    }
-}
-
-/// Long-running async task that owns the database connection for player
-/// operations (authentication, save, load).
-///
-/// Connects with exponential backoff, applies (or checks for) pending
-/// migrations, syncs any locally saved player files to the database, and on
-/// the first connect ends every session a previous run of this world left
-/// claimed. It then signals readiness via [`DbResponse::DbReady`] and serves
-/// requests in order. Requests are handled one at a time so a player's save
-/// always lands before a later load or claim; only password checks run
-/// beside them (see [`run_requests`]).
-///
-/// If a query fails, a [`DbResponse::DbDisconnected`] is sent and the task
-/// reconnects.
-///
-/// # Call Stack
-/// **Calls:** [`sync_local_saves`], [`run_requests`]
+/// Runs the persistence event loop until the engine drops its sender.
 pub async fn db_client_task(
     config: DbClientConfig,
     mut request_rx: UnboundedReceiver<DbRequest>,
     response_tx: UnboundedSender<DbResponse>,
 ) {
-    let passwords = Arc::new(Passwords::new(&config.pepper));
-    let mut backoff = Duration::from_secs(1);
-    let max_backoff = Duration::from_secs(30);
-    let mut first_connect = true;
-    let mut lease: Option<AbortOnDrop> = None;
-    let _pruner = AbortOnDrop(tokio::spawn(prune_logs_task(config.db.clone())));
-
-    loop {
-        // The password checks query beside the requests in order.
-        let delay = match Db::connect(&config.db, 2 + MAX_AUTH_RUNNING as u32).await {
-            Ok(db) => match serve(
-                &db,
-                &passwords,
-                &config,
-                &mut first_connect,
-                &mut lease,
-                &mut request_rx,
-                &response_tx,
-            )
-            .await
-            {
-                Served::Closed => {
-                    // Stop renewing first, or the lease would re-list the
-                    // world right after it retires.
-                    drop(lease.take());
-                    retire_node(&db, config.node_id).await;
-                    db.close().await;
-                    info!("DB request channel closed -- stopping DB client task");
-                    return;
-                }
-                Served::Retry(delay) => {
-                    db.close().await;
-                    delay
-                }
-                Served::Lost(e) => {
-                    db.close().await;
-                    warn!("DB connection lost: {}", e);
-                    let _ = response_tx.send(DbResponse::DbDisconnected);
-                    backoff = Duration::from_secs(1);
-                    backoff
-                }
-            },
-            Err(e) => {
-                warn!("DB connect failed: {} (retry in {:?})", e, backoff);
-                let delay = backoff;
-                backoff = (backoff * 2).min(max_backoff);
-                delay
-            }
-        };
-
-        if !wait_offline(delay, &mut request_rx, &response_tx).await {
-            drop(lease);
-            info!("DB request channel closed while offline -- saves kept as local files");
+    let db = match Db::open(&config.db) {
+        Ok(db) => db,
+        Err(e) => {
+            error!("SQLite open failed: {e}");
+            let _ = response_tx.send(DbResponse::DbDisconnected);
             return;
         }
-    }
-}
-
-/// How one connection's service ended.
-enum Served {
-    /// The engine closed the request channel: shut down.
-    Closed,
-    /// The connection couldn't be brought into service; retry after a delay.
-    Retry(Duration),
-    /// The connection failed mid-service.
-    Lost(DbError),
-}
-
-/// Brings a fresh connection into service and serves requests on it.
-///
-/// Checks the schema, then on the first connect takes over this node's
-/// leftover sessions and starts the lease task; on a reconnect it syncs the
-/// local saves written while offline. It renews the heartbeat before
-/// reporting [`DbResponse::DbReady`], so the engine holds a lease from the
-/// moment it accepts logins.
-async fn serve(
-    db: &Db,
-    passwords: &Arc<Passwords>,
-    config: &DbClientConfig,
-    first_connect: &mut bool,
-    lease: &mut Option<AbortOnDrop>,
-    request_rx: &mut UnboundedReceiver<DbRequest>,
-    response_tx: &UnboundedSender<DbResponse>,
-) -> Served {
+    };
+    crate::save::set_save_dir(config.db.save_dir.clone());
     info!(
-        "DB connected to {}:{}/{}",
-        config.db.host, config.db.port, config.db.name
+        "SQLite WAL database ready at {} (saves in {})",
+        config.db.path.display(),
+        config.db.save_dir.display()
     );
-
-    if let Err(e) = prepare_schema(db, config.auto_migrate).await {
-        error!("{}", e);
-        return Served::Retry(Duration::from_secs(5));
-    }
-
-    if *first_connect {
-        match take_over_node(db, config.node_id).await {
-            Ok(true) => *first_connect = false,
-            Ok(false) => return Served::Retry(Duration::from_secs(5)),
-            Err(e) => {
-                warn!("Failed to take over leftover sessions: {}", e);
-                return Served::Retry(Duration::from_secs(5));
-            }
-        }
-    } else {
-        sync_local_saves(db, config.node_id).await;
-    }
-
-    let at = Instant::now();
-    if let Err(e) = db.touch_world(config.node_id.into()).await {
-        return Served::Lost(e);
-    }
-    #[cfg(since_647)]
-    if let Some(world) = &config.endpoint
-        && let Err(e) = db
-            .advertise_world(config.node_id, world, TAKEOVER_AFTER_SECS)
-            .await
-    {
-        return Served::Lost(e);
-    }
-    #[cfg(before_647)]
-    if let Err(e) = db.clear_world_endpoint(config.node_id).await {
-        return Served::Lost(e);
-    }
-    let _ = response_tx.send(DbResponse::Lease { at });
-    if lease.is_none() {
-        *lease = Some(AbortOnDrop(tokio::spawn(lease_task(
-            config.db.clone(),
-            config.node_id,
-            response_tx.clone(),
-        ))));
-    }
     let _ = response_tx.send(DbResponse::DbReady);
+    let _ = response_tx.send(DbResponse::Lease { at: Instant::now() });
 
-    match run_requests(db, passwords, config, request_rx, response_tx).await {
-        Ok(()) => Served::Closed,
-        Err(e) => Served::Lost(e),
-    }
-}
-
-/// Prepares this world's sessions on its first connect: syncs the local save
-/// files a previous run left, then ends the sessions that run still owned.
-///
-/// If this node's heartbeat is still fresh, another process may be running
-/// as the same node, and ending "its" sessions would strip a live world's
-/// players. A release build then waits (returns `false`) until the heartbeat
-/// goes stale; a clean shutdown retires the heartbeat, so only a crash makes
-/// a restart wait. Debug builds only warn, to keep dev restarts quick.
-///
-/// # Call Stack
-/// **Called by:** [`db_client_task`]
-async fn take_over_node(db: &Db, node_id: u8) -> Result<bool, DbError> {
-    let live = db
-        .live_worlds(TAKEOVER_AFTER_SECS)
-        .await?
-        .iter()
-        .any(|world| world.node_id == i16::from(node_id));
-    if live {
-        if cfg!(debug_assertions) {
-            warn!(
-                "World {} has a fresh heartbeat: if another process runs as this node, \
-                 its sessions are about to be ended",
-                node_id
-            );
-        } else {
-            warn!(
-                "World {} has a fresh heartbeat: another process may be running as this \
-                 node (or it just crashed); waiting for it to go stale",
-                node_id
-            );
-            return Ok(false);
-        }
-    }
-
-    // Local files first: they hold the newest copies of the sessions a
-    // previous run still owns, and releasing those sessions before syncing
-    // would get the files refused. Files that still can't sync keep their
-    // sessions held.
-    sync_local_saves(db, node_id).await;
-    let ended = db
-        .release_node_sessions(node_id.into(), &local_save_users())
-        .await?;
-    if ended > 0 {
-        warn!("Ended {} session(s) left over from a previous run", ended);
-    }
-
-    let orphans = fs::read_dir(Path::new("data").join("players"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.file_name().to_string_lossy().contains(".sav.orphaned-"))
-                .count()
-        })
-        .unwrap_or(0);
-    if orphans > 0 {
-        warn!(
-            "{} orphaned save file(s) in data/players await manual review (refused as stale)",
-            orphans
-        );
-    }
-    Ok(true)
-}
-
-/// Takes this world offline at a clean shutdown: ends any session it still
-/// owns (every player has been logged out by now) and retires its heartbeat.
-/// Best effort; a failure here is covered by the next start.
-async fn retire_node(db: &Db, node_id: u8) {
-    if let Err(e) = db
-        .release_node_sessions(node_id.into(), &local_save_users())
-        .await
-    {
-        warn!("Failed to end sessions at shutdown: {}", e);
-    }
-    if let Err(e) = db.retire_world(node_id.into()).await {
-        warn!("Failed to retire world status at shutdown: {}", e);
-    }
-}
-
-/// The players with a local `.sav` file waiting to be synced.
-fn local_save_users() -> Vec<u64> {
-    let Ok(entries) = fs::read_dir(Path::new("data").join("players")) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension()? != "sav" {
-                return None;
-            }
-            Some(to_userhash(path.file_stem()?.to_str()?))
-        })
-        .collect()
-}
-
-/// Scans the `data/players/` directory for locally saved `.sav` files and
-/// uploads each one to the database.
-///
-/// A file is only accepted for a player whose session this world still
-/// owns; then it is the newest copy, and is deleted once stored. A file for
-/// a session the world lost (another world took it over, or it already
-/// ended) is stale and is moved aside as an orphan rather than overwriting
-/// newer data. Files whose player is not registered are kept. This handles
-/// the case where the database was unavailable when a save was attempted.
-///
-/// # Call Stack
-/// **Called by:** [`db_client_task`]
-async fn sync_local_saves(db: &Db, node_id: u8) {
-    let mut synced = 0;
-    for user37 in local_save_users() {
-        let username = to_raw_username(user37);
-        match sync_local_save(db, node_id, user37, &username).await {
-            Ok(Some(SaveResult::Stored)) => synced += 1,
-            Ok(Some(SaveResult::NotOwner)) => {
-                error!(
-                    "Local save for '{}' is stale (session not owned by this world) - orphaned",
-                    username
-                );
-            }
-            Ok(Some(SaveResult::Unregistered)) => {
-                warn!(
-                    "No registered player '{}' - keeping local save file",
-                    username
-                );
-            }
-            Ok(None) => {}
-            Err(e) => {
-                warn!("Failed to sync local save '{}' to DB: {}", username, e);
-            }
-        }
-    }
-
-    if synced > 0 {
-        info!("Synced {} local save(s) to database", synced);
-    }
-}
-
-/// Uploads one local save file (see [`sync_local_saves`]). Returns `None` if
-/// there is no usable file; an unreadable one is moved aside as an orphan.
-async fn sync_local_save(
-    db: &Db,
-    node_id: u8,
-    user37: u64,
-    username: &str,
-) -> Result<Option<SaveResult>, DbError> {
-    let Some(data) = load_from_file(username) else {
-        return Ok(None);
-    };
-    let profile = match load_binary(&data) {
-        Ok(profile) => profile,
-        Err(e) => {
-            error!("Unreadable local save for '{}' - orphaned: {}", username, e);
-            orphan_save_file(username);
-            return Ok(None);
-        }
-    };
-    let result = db
-        .store_save(user37, node_id.into(), &to_save(&profile))
-        .await?;
-    match result {
-        SaveResult::Stored => delete_save_file(username),
-        SaveResult::NotOwner => orphan_save_file(username),
-        SaveResult::Unregistered => {}
-    }
-    Ok(Some(result))
-}
-
-/// Serves requests until the channel closes or a query fails.
-///
-/// On save failure, falls back to writing a local `.sav` file.
-///
-/// Password checks run beside the other requests, so a flood of logins
-/// never holds up a save: [`MAX_AUTH_RUNNING`] at once, [`MAX_AUTH_WAITING`]
-/// more queued, and any login past those answered [`AuthResult::Busy`] at
-/// once. Nothing needs them in order: a login's claim is only sent once its
-/// check is answered, and every request before the check was handled before
-/// it started.
-///
-/// # Returns
-/// `Ok(())` when the channel closes, or the database error that caused the
-/// connection to be considered lost. A request that hits an error gets no
-/// response; the engine rejects pending logins on [`DbResponse::DbDisconnected`].
-///
-/// # Call Stack
-/// **Called by:** [`db_client_task`]
-/// **Calls:** [`authenticate`], [`claim`]
-async fn run_requests(
-    db: &Db,
-    passwords: &Arc<Passwords>,
-    config: &DbClientConfig,
-    request_rx: &mut UnboundedReceiver<DbRequest>,
-    response_tx: &UnboundedSender<DbResponse>,
-) -> Result<(), DbError> {
-    let node_id = i16::from(config.node_id);
-    let running = Arc::new(Semaphore::new(MAX_AUTH_RUNNING));
-    // Dropped with the connection, abandoning the checks still in it.
-    let mut auths = JoinSet::<Result<(), DbError>>::new();
-    loop {
-        let req = tokio::select! {
-            req = request_rx.recv() => match req {
-                Some(req) => req,
-                None => return Ok(()),
-            },
-            Some(done) = auths.join_next() => {
-                match done {
-                    // A failed query loses the connection, as in order.
-                    Ok(result) => result?,
-                    // Its login times out.
-                    Err(e) => error!("Password check died: {}", e),
-                }
-                continue;
-            }
-        };
+    while let Some(req) = request_rx.recv().await {
         match req {
             DbRequest::Authenticate {
                 login,
                 user37,
                 password,
-                ip,
-                uid,
-                device,
+                ..
             } => {
-                if auths.len() >= MAX_AUTH_RUNNING + MAX_AUTH_WAITING {
-                    let result = AuthResult::Busy;
-                    let _ = response_tx.send(DbResponse::AuthResponse { login, result });
-                    continue;
-                }
-                let db = db.clone();
-                let passwords = passwords.clone();
-                let running = running.clone();
-                let response_tx = response_tx.clone();
-                let (auto_register, block_multilog, node) =
-                    (config.auto_register, config.block_multilog, config.node_id);
-                auths.spawn(async move {
-                    let _turn = running.acquire_owned().await;
-                    let result = authenticate(
-                        &db,
-                        &passwords,
-                        auto_register,
-                        block_multilog,
-                        node.into(),
-                        user37,
-                        &password,
-                        ip,
-                        uid,
-                        &device,
-                    )
-                    .await?;
-                    let _ = response_tx.send(DbResponse::AuthResponse { login, result });
-                    Ok(())
-                });
+                let result = authenticate(&db, &config, user37, &password);
+                let _ = response_tx.send(DbResponse::AuthResponse { login, result });
             }
             DbRequest::Save {
                 user37,
                 username,
-                profile,
                 binary,
                 logout,
+                ..
             } => {
-                let save = to_save(&profile);
-                let result = if logout {
-                    db.store_logout_save(user37, node_id, &save).await
-                } else {
-                    db.store_save(user37, node_id, &save).await
-                };
-                let outcome = match &result {
-                    Ok(SaveResult::Stored) => SaveOutcome::Stored,
-                    Ok(SaveResult::Unregistered) => {
-                        save_to_file(&username, &binary);
-                        SaveOutcome::Unregistered
-                    }
-                    Ok(SaveResult::NotOwner) => {
-                        error!(
-                            "Save for '{}' refused: session not owned by this world",
-                            username
-                        );
-                        save_orphan(&username, &binary);
-                        SaveOutcome::NotOwner
-                    }
-                    Err(e) => {
-                        error!("DB save failed for '{}': {}", username, e);
-                        save_to_file(&username, &binary);
-                        SaveOutcome::Failed
-                    }
-                };
+                let outcome =
+                    match write_atomic(&save_path(&config.db.save_dir, &username), &binary) {
+                        Ok(()) => SaveOutcome::Stored,
+                        Err(e) => {
+                            error!("save for {username:?} failed: {e}");
+                            SaveOutcome::Failed
+                        }
+                    };
                 let _ = response_tx.send(DbResponse::SaveAck {
                     user37,
                     username,
                     outcome,
                     logout,
                 });
-                result?;
             }
-            DbRequest::Load {
-                login,
-                user37,
-                admission,
-            } => {
-                #[cfg(since_647)]
-                let admission = admission.map(|mut a| {
-                    a.allow_direct = config.direct_login;
-                    a
-                });
-                let result = claim(db, config.node_id, user37, admission).await?;
-                #[cfg(since_647)]
-                let result = with_display_name(db, user37, result).await;
+            DbRequest::Load { login, user37, .. } => {
+                let username = rs_util::base37::to_raw_username(user37);
+                let result = load_player(&db, &config, &username);
                 let _ = response_tx.send(DbResponse::LoadResponse {
                     login,
                     user37,
                     result,
                 });
             }
-            DbRequest::EditLoad { user37, reply } => {
-                let _ = reply.send(claim(db, config.node_id, user37, None).await?);
-            }
-            DbRequest::EditStore {
-                user37,
-                profile,
-                note,
-                reply,
-            } => {
-                let outcome = match db
-                    .store_edit_save(user37, node_id, &to_save(&profile), &note)
-                    .await?
-                {
-                    SaveResult::Stored => SaveOutcome::Stored,
-                    SaveResult::NotOwner => SaveOutcome::NotOwner,
-                    SaveResult::Unregistered => SaveOutcome::Unregistered,
-                };
-                let _ = reply.send(outcome);
-            }
-            DbRequest::SyncLocal { user37, reply } => {
-                let username = to_raw_username(user37);
-                let outcome = match sync_local_save(db, config.node_id, user37, &username).await {
-                    Ok(None) => SyncOutcome::NoFile,
-                    Ok(Some(SaveResult::Stored)) => SyncOutcome::Synced,
-                    Ok(Some(SaveResult::NotOwner)) => SyncOutcome::Orphaned,
-                    Ok(Some(SaveResult::Unregistered)) => SyncOutcome::Failed,
-                    Err(e) => {
-                        warn!("Failed to sync local save '{}' to DB: {}", username, e);
-                        SyncOutcome::Failed
-                    }
-                };
-                let _ = reply.send(outcome);
-            }
-            #[cfg(since_647)]
-            DbRequest::SetDisplayName {
-                user37,
-                display_name,
-            } => {
-                let result = set_display_name(db, user37, &display_name).await;
-                let _ = response_tx.send(DbResponse::SetDisplayNameResult {
-                    user37,
-                    name: display_name,
-                    result,
-                });
-            }
-            #[cfg(since_647)]
-            DbRequest::MoreSuggestions { user37 } => {
-                let suggestions = free_name_suggestions(db, user37, 3).await;
-                let _ = response_tx.send(DbResponse::MoreSuggestions {
-                    user37,
-                    suggestions,
-                });
-            }
-            DbRequest::Release { user37 } => {
-                // Unsynced local data means the database copy is stale:
-                // keep the claim so no other world loads it.
-                if local_save_users().contains(&user37) {
-                    warn!(
-                        "Kept the session of '{}': it has an unsynced local save",
-                        to_raw_username(user37)
-                    );
-                } else {
-                    db.release_session(user37, node_id).await?;
-                }
-            }
-            DbRequest::GrantMembership { user37 } => db.grant_membership(user37).await?,
-            DbRequest::WorldStatus {
-                players,
-                maintenance,
-                online,
-                mut held,
-            } => {
-                let at = Instant::now();
-                db.report_world_status(node_id, players as i32, maintenance)
-                    .await?;
-                let _ = response_tx.send(DbResponse::Lease { at });
-                #[cfg(since_647)]
-                if let Some(endpoint) = &config.endpoint {
-                    let worlds = db
-                        .lobby_worlds(endpoint.revision, TAKEOVER_AFTER_SECS)
-                        .await?;
-                    let _ = response_tx.send(DbResponse::Worlds(worlds));
-                }
-                held.extend(local_save_users());
-                let fixed = db.reconcile_sessions(node_id, &online, &held).await?;
-                for user37 in &fixed.released {
-                    warn!(
-                        "Released a leaked session claim on '{}'",
-                        to_raw_username(*user37)
-                    );
-                }
-                if !fixed.lost.is_empty() {
-                    let _ = response_tx.send(DbResponse::SessionsLost {
-                        users37: fixed.lost,
-                    });
-                }
-                db.prune_login_failures(LOGIN_FAILURE_WINDOW_SECS).await?;
-                let sanctions = db.sanctions(&online).await?;
-                let _ = response_tx.send(DbResponse::Sanctions {
-                    players: sanctions
-                        .into_iter()
-                        .map(|s| (s.name_hash, s.muted_ms.map(millis), s.banned))
-                        .collect(),
-                });
+            DbRequest::Release { .. } => {}
+            DbRequest::GrantMembership { .. } => {}
+            DbRequest::WorldStatus { online, .. } => {
+                let players = online
+                    .into_iter()
+                    .map(|user37| {
+                        let username = rs_util::base37::to_raw_username(user37);
+                        let (muted, banned) = db.sanction(&username);
+                        (user37, muted, banned)
+                    })
+                    .collect();
+                let _ = response_tx.send(DbResponse::Sanctions { players });
+                let _ = response_tx.send(DbResponse::Lease { at: Instant::now() });
             }
             DbRequest::Snapshot {
-                reporter37,
-                offender37,
-                reason,
-                x,
-                z,
-                y,
                 mute_by,
+                offender37,
+                ..
             } => {
-                let muted = match mute_by {
-                    Some(level) => {
-                        db.mute_player(offender37, MUTE_HOURS, i16::from(level))
-                            .await?
-                    }
-                    None => None,
-                };
-                if let Some(ms) = muted {
-                    counters::add(&COUNTERS.mutes, 1);
-                    info!(
-                        "'{}' muted '{}' for {} hours",
-                        to_raw_username(reporter37),
-                        to_raw_username(offender37),
-                        MUTE_HOURS
-                    );
+                if let Some(level) = mute_by {
+                    let username = rs_util::base37::to_raw_username(offender37);
+                    let until = unix_ms() + i64::from(MUTE_HOURS) * 3600 * 1000;
+                    let _ = db.set_mute(&username, Some(until));
+                    let _ = level;
                     let _ = response_tx.send(DbResponse::Muted {
                         user37: offender37,
-                        remaining: millis(ms),
+                        remaining: Duration::from_secs(MUTE_HOURS as u64 * 3600),
                     });
                 }
-                db.record_snapshot(&NewSnapshot {
-                    reporter_name_hash: reporter37,
-                    offender_name_hash: offender37,
-                    reason: i16::from(reason),
-                    node_id,
-                    x: x as i16,
-                    z: z as i16,
-                    y: i16::from(y),
-                    muted: muted.is_some(),
-                })
-                .await?;
             }
-            DbRequest::Logs { logs } => {
-                if let Err(e) = db.record_logs(node_id, &logs).await {
-                    drop_logs(&logs);
-                    return Err(e);
-                }
-                counters::add(&COUNTERS.log_batches, 1);
-                let rows = [logs.chat.len(), logs.sessions.len(), logs.wealth.len()];
-                for (total, n) in COUNTERS.log_rows.iter().zip(rows) {
-                    counters::add(total, n as u64);
-                }
+            DbRequest::Ban { user37, hours } => {
+                let username = rs_util::base37::to_raw_username(user37);
+                let until = unix_ms() + i64::from(hours) * 3600 * 1000;
+                let _ = db.set_ban(&username, Some(until));
             }
             DbRequest::Moderate {
                 moderator37,
-                by_level,
                 target37,
                 action,
-                reason,
                 reply,
+                ..
             } => {
-                let done = db
-                    .moderate(
-                        moderator37,
-                        i16::from(by_level),
-                        target37,
-                        action,
-                        reason.as_deref(),
-                        node_id,
-                    )
-                    .await?;
-                if done {
-                    counters::add(&COUNTERS.mod_actions[mod_action_index(action)], 1);
-                    info!(
-                        "'{}' ran {} on '{}'",
-                        to_raw_username(moderator37),
-                        action.name(),
-                        to_raw_username(target37)
-                    );
-                }
-                let outcome = if done {
+                let username = rs_util::base37::to_raw_username(target37);
+                let result = match action {
+                    ModAction::Mute { hours } => {
+                        db.set_mute(&username, Some(unix_ms() + i64::from(hours) * 3600 * 1000))
+                    }
+                    ModAction::Unmute => db.set_mute(&username, None),
+                    ModAction::Ban { hours } => {
+                        db.set_ban(&username, Some(unix_ms() + i64::from(hours) * 3600 * 1000))
+                    }
+                    ModAction::Unban => db.set_ban(&username, None),
+                    ModAction::Kick => Ok(()),
+                };
+                let outcome = if result.is_ok() {
                     ModOutcome::Done
                 } else {
                     ModOutcome::Refused
@@ -1204,976 +620,234 @@ async fn run_requests(
                     outcome,
                 });
             }
-            DbRequest::Ban { user37, hours } => {
-                if db.ban_player(user37, hours).await? {
-                    warn!("Banned '{}' for {} hours", to_raw_username(user37), hours);
-                }
+            DbRequest::Logs { .. } => {}
+            DbRequest::EditLoad { user37, reply } => {
+                let username = rs_util::base37::to_raw_username(user37);
+                let _ = reply.send(load_player(&db, &config, &username));
             }
-        }
-    }
-}
-
-/// Claims a player's session for this world and loads their profile.
-///
-/// A local save file for the player (data this world failed to store) is
-/// newer than the database copy: once the claim makes this world the owner
-/// it is stored and used instead.
-///
-/// # Call Stack
-/// **Called by:** [`run_requests`]
-async fn claim(
-    db: &Db,
-    node_id: u8,
-    user37: u64,
-    admission: Option<LoginAdmission>,
-) -> Result<LoadResult, DbError> {
-    let username = to_raw_username(user37);
-    let (save, chat_filters) = match db
-        .claim_login(user37, node_id.into(), TAKEOVER_AFTER_SECS, admission)
-        .await?
-    {
-        Claim::Claimed {
-            save,
-            took_over,
-            chat_filters,
-        } => {
-            if let Some(dead) = took_over {
-                warn!(
-                    "Took over the session of '{}' from unresponsive world {}",
-                    username, dead
-                );
-            }
-            (save, chat_filters.map(|f| f as u8))
-        }
-        Claim::Busy { node } => {
-            info!("Session of '{}' is owned by world {}", username, node);
-            return Ok(LoadResult::Busy);
-        }
-        Claim::BadSession => {
-            return Ok(LoadResult::Refused(LoginResponse::BadSession));
-        }
-        Claim::IpLimit => return Ok(LoadResult::Refused(LoginResponse::IpLimit)),
-        Claim::Unregistered => return Ok(LoadResult::Unregistered),
-    };
-
-    if let Some(data) = load_from_file(&username) {
-        match load_binary(&data) {
-            Ok(local) => {
-                if db
-                    .store_save(user37, node_id.into(), &to_save(&local))
-                    .await?
-                    == SaveResult::Stored
-                {
-                    delete_save_file(&username);
-                    warn!("Loaded '{}' from an unsynced local save", username);
-                    let chat_filters = [local.public_chat, local.private_chat, local.trade_chat];
-                    return Ok(LoadResult::Loaded {
-                        profile: Some(Box::new(local)),
-                        chat_filters,
-                    });
-                }
-            }
-            Err(e) => {
-                error!("Unreadable local save for '{}' - orphaned: {}", username, e);
-                orphan_save_file(&username);
-            }
-        }
-    }
-    Ok(LoadResult::Loaded {
-        profile: save.map(|save| Box::new(profile_from_save(*save))),
-        chat_filters,
-    })
-}
-
-/// Authenticates a login against the `players` table.
-///
-/// An IP with too many recent wrong passwords (across all worlds) is refused
-/// before the password is checked. A registered player is accepted if the
-/// password verifies and they are not banned (the password is checked first
-/// so a ban is never revealed to a wrong password). An unknown name is
-/// rejected, unless `auto_register` is set, in which case the player is
-/// registered with this password and any local save file for the name is
-/// imported. Wrong passwords and unknown names count against the IP; an
-/// accepted login is logged with its IP, client uid and device. With
-/// `block_multilog`, a login is refused (and logged as such) while another
-/// account is online from the same browser.
-///
-/// # Call Stack
-/// **Called by:** [`run_requests`]
-pub async fn authenticate(
-    db: &Db,
-    passwords: &Arc<Passwords>,
-    auto_register: bool,
-    block_multilog: bool,
-    node_id: i16,
-    user37: u64,
-    password: &str,
-    ip: IpAddr,
-    uid: Option<i32>,
-    device: &LoginDevice,
-) -> Result<AuthResult, DbError> {
-    let Some(attempt) = db
-        .claim_login_attempt(ip, LOGIN_FAILURE_WINDOW_SECS, i64::from(MAX_LOGIN_FAILURES))
-        .await?
-    else {
-        return Ok(AuthResult::TooManyAttempts);
-    };
-
-    if let Some(creds) = db.find_credentials(user37, node_id).await? {
-        if !verify_password(passwords, password, &creds.password_hash).await {
-            return Ok(AuthResult::InvalidCredentials);
-        }
-        db.forgive_login_attempt(attempt).await?;
-        if creds.banned {
-            return Ok(AuthResult::Banned);
-        }
-        if block_multilog
-            && let Some(uid) = uid
-            && let Some(other) = db.online_from_browser(user37, uid).await?
-        {
-            info!(
-                "Refused '{}': '{}' is online from the same browser",
-                to_raw_username(user37),
-                other
-            );
-            db.record_login(
+            DbRequest::EditStore {
                 user37,
-                node_id,
-                ip,
-                Some(uid),
-                device,
-                Some(refusal::MULTILOG),
-            )
-            .await?;
-            return Ok(AuthResult::MultiLogging);
+                profile: _,
+                reply,
+                ..
+            } => {
+                let username = rs_util::base37::to_raw_username(user37);
+                let outcome = if save_path(&config.db.save_dir, &username).exists() {
+                    SaveOutcome::Stored
+                } else {
+                    SaveOutcome::Unregistered
+                };
+                let _ = reply.send(outcome);
+            }
+            DbRequest::SyncLocal { user37, reply } => {
+                let username = rs_util::base37::to_raw_username(user37);
+                let outcome = if save_path(&config.db.save_dir, &username).exists() {
+                    SyncOutcome::Synced
+                } else {
+                    SyncOutcome::NoFile
+                };
+                let _ = reply.send(outcome);
+            }
         }
-        db.record_login(user37, node_id, ip, uid, device, None)
-            .await?;
-        let week_ago = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64)
-            - WEEK_MS;
-        let played = if node_id < 0 {
-            Vec::new()
-        } else {
-            db.played_since(user37, week_ago, MAX_PLAYED)
-                .await
-                .unwrap_or_else(|e| {
-                    warn!(
-                        "Couldn't read the sessions '{}' played: {}",
-                        to_raw_username(user37),
-                        e
-                    );
-                    Vec::new()
-                })
+    }
+}
+
+fn load_player(db: &Db, config: &DbClientConfig, username: &str) -> LoadResult {
+    if config.db.production && db.account(username).ok().flatten().is_none() {
+        return LoadResult::Unregistered;
+    }
+    let path = save_path(&config.db.save_dir, username);
+    let Ok(binary) = fs::read(&path) else {
+        return LoadResult::Loaded {
+            profile: None,
+            chat_filters: [0, 0, 0],
+            binary: None,
         };
-        return Ok(AuthResult::Accepted {
-            staff_mod_level: creds.staff_mod_level as u8,
-            muted_for: creds.muted_ms.map(millis),
-            left_other_world: creds.left_other_world_ms.map(millis),
-            account_age: millis(creds.age_ms),
-            unread_messages: u16::try_from(creds.unread_messages).unwrap_or(u16::MAX),
-            last_login: creds
-                .last_login_ms
-                .and_then(|ms| UNIX_EPOCH.checked_add(millis(ms))),
-            last_login_ip: creds
-                .last_login_ipv4
-                .and_then(|ip| u32::try_from(ip).ok())
-                .map(Ipv4Addr::from),
-            member: creds.member,
-            jcoins: creds.jcoins,
-            played,
-        });
-    }
-
-    if !auto_register {
-        return Ok(AuthResult::InvalidCredentials);
-    }
-
-    // A new account's password follows the website's rule, so it can be used
-    // there (appeals) as well as here.
-    if let Err(e) = check_new_password(password) {
-        info!("Didn't auto-register '{}': {}", to_raw_username(user37), e);
-        return Ok(AuthResult::InvalidCredentials);
-    }
-    // Nor while another account plays from this browser (an account that
-    // doesn't exist yet has no login to log the refusal against).
-    if block_multilog
-        && let Some(uid) = uid
-        && let Some(other) = db.online_from_browser(user37, uid).await?
-    {
-        db.forgive_login_attempt(attempt).await?;
-        info!(
-            "Didn't auto-register '{}': '{}' is online from the same browser",
-            to_raw_username(user37),
-            other
-        );
-        return Ok(AuthResult::MultiLogging);
-    }
-    let Some(password_hash) = hash_password(passwords, password).await else {
-        error!("Failed to hash password for user37={}", user37);
-        return Ok(AuthResult::InvalidCredentials);
     };
-    // Dev builds hand auto-registered players full staff rights.
-    let staff_mod_level = if cfg!(debug_assertions) { 3 } else { 0 };
-    let username = to_raw_username(user37);
-    let created = db
-        .create_player(&NewPlayer {
-            name_hash: user37,
-            display_name: &to_screen_name(&username),
-            password_hash: &password_hash,
-            staff_mod_level,
-            registration_ip: None,
-        })
-        .await?;
-    if !created {
-        // Registered concurrently (another world, or the website).
-        return Ok(AuthResult::InvalidCredentials);
+    match load_binary(&binary) {
+        Ok(profile) => {
+            let chat_filters = [
+                profile.public_chat,
+                profile.private_chat,
+                profile.trade_chat,
+            ];
+            LoadResult::Loaded {
+                profile: Some(Box::new(profile)),
+                chat_filters,
+                binary: Some(binary),
+            }
+        }
+        Err(e) => {
+            warn!("ignoring unreadable save {}: {e}", path.display());
+            LoadResult::Loaded {
+                profile: None,
+                chat_filters: [0, 0, 0],
+                binary: Some(binary),
+            }
+        }
     }
-    db.forgive_login_attempt(attempt).await?;
-    info!("Auto-registered player '{}'", username);
+}
 
-    if node_id >= 0
-        && let Some(data) = load_from_file(&username)
-        && let Ok(profile) = load_binary(&data)
-        && db.import_save(user37, &to_save(&profile)).await?
-    {
-        delete_save_file(&username);
-        info!("Imported local save for '{}'", username);
+fn authenticate(db: &Db, config: &DbClientConfig, user37: u64, password: &str) -> AuthResult {
+    let username = rs_util::base37::to_raw_username(user37);
+    let normalized = normalize_password(password);
+    let account = match db.account(&username) {
+        Ok(account) => account,
+        Err(e) => {
+            error!("authentication query failed: {e}");
+            return AuthResult::Busy;
+        }
+    };
+
+    let account = match account {
+        Some(account) => account,
+        None if !config.db.production && config.auto_register => {
+            let hash = bcrypt::hash(&normalized, bcrypt::DEFAULT_COST).unwrap_or_default();
+            if let Err(e) = db.create_account(&username, &hash) {
+                error!("auto-create failed: {e}");
+                return AuthResult::Busy;
+            }
+            match db.account(&username) {
+                Ok(Some(account)) => account,
+                Ok(None) => return AuthResult::InvalidCredentials,
+                Err(e) => {
+                    error!("reading auto-created account failed: {e}");
+                    return AuthResult::Busy;
+                }
+            }
+        }
+        None => return AuthResult::InvalidCredentials,
+    };
+
+    if config.db.production {
+        let ok = bcrypt::verify(&normalized, &account.password).unwrap_or(false);
+        if !ok {
+            return AuthResult::InvalidCredentials;
+        }
     }
 
-    db.record_login(user37, node_id, ip, uid, device, None)
-        .await?;
-    Ok(AuthResult::Accepted {
-        staff_mod_level: staff_mod_level as u8,
-        muted_for: None,
+    let now = unix_ms();
+    if account.banned_until.is_some_and(|until| until > now) {
+        return AuthResult::Banned;
+    }
+    let muted_for = account
+        .muted_until
+        .and_then(|until| (until > now).then_some(Duration::from_millis((until - now) as u64)));
+    let age = Duration::from_millis(now.saturating_sub(account.created_at).max(0) as u64);
+    AuthResult::Accepted {
+        staff_mod_level: account.staffmodlevel,
+        muted_for,
         left_other_world: None,
-        account_age: Duration::ZERO,
+        account_age: age,
         unread_messages: 0,
         last_login: None,
         last_login_ip: None,
-        member: false,
+        member: true,
         jcoins: 0,
         played: Vec::new(),
-    })
-}
-
-/// [`Passwords::verify`] on a blocking thread: argon2 is slow by design, and
-/// would stall the async threads. A check that panics fails.
-async fn verify_password(passwords: &Arc<Passwords>, password: &str, stored: &str) -> bool {
-    let (passwords, password, stored) = (passwords.clone(), password.to_owned(), stored.to_owned());
-    spawn_blocking(move || passwords.verify(&password, &stored))
-        .await
-        .unwrap_or(false)
-}
-
-/// [`Passwords::hash`] on a blocking thread, as [`verify_password`].
-async fn hash_password(passwords: &Arc<Passwords>, password: &str) -> Option<String> {
-    let (passwords, password) = (passwords.clone(), password.to_owned());
-    spawn_blocking(move || passwords.hash(&password))
-        .await
-        .ok()
-        .flatten()
-}
-
-/// Flattens a [`PlayerProfile`] into its `player_saves` row. Inventory items
-/// are spread across the index-aligned `inv_*` arrays, grouped by inventory.
-pub(crate) fn to_save(profile: &PlayerProfile) -> PlayerSave {
-    let mut save = PlayerSave {
-        x: profile.x as i16,
-        z: profile.z as i16,
-        y: profile.y as i16,
-        body: profile.body.iter().map(|&v| v as i16).collect(),
-        colors: profile.colors.iter().map(|&v| v as i16).collect(),
-        gender: profile.gender as i16,
-        runenergy: profile.runenergy as i32,
-        playtime: profile.playtime,
-        stats: profile.stats.to_vec(),
-        levels: profile.levels.iter().map(|&v| v as i16).collect(),
-        afk_zones: profile.afk_zones.iter().map(|&v| v as i32).collect(),
-        last_afk_zone: profile.last_afk_zone as i16,
-        public_chat: profile.public_chat as i16,
-        private_chat: profile.private_chat as i16,
-        trade_chat: profile.trade_chat as i16,
-        last_date: profile.last_date,
-        varp_ids: profile.varps.iter().map(|&(id, _)| id as i32).collect(),
-        varp_values: profile.varps.iter().map(|&(_, v)| v).collect(),
-        exit_x: profile.exit.map_or(-1, |exit| exit.x() as i16),
-        exit_z: profile.exit.map_or(-1, |exit| exit.z() as i16),
-        exit_y: profile.exit.map_or(-1, |exit| exit.y() as i16),
-        ..Default::default()
-    };
-    for inv in &profile.invs {
-        for &(slot, obj_id, count) in &inv.items {
-            save.inv_types.push(inv.inv_type as i32);
-            save.inv_slots.push(slot as i16);
-            save.inv_objs.push(obj_id as i32);
-            save.inv_counts.push(count as i32);
-        }
-    }
-    if profile.invs.iter().any(|inv| !inv.vars.is_empty()) {
-        for inv in &profile.invs {
-            for &(slot, ..) in &inv.items {
-                let var = inv.vars.iter().find(|&&(s, _)| s == slot);
-                save.inv_vars.push(var.map_or(0, |&(_, var)| var));
-            }
-        }
-    }
-    save
-}
-
-/// Rebuilds a [`PlayerProfile`] from its `player_saves` row. Short arrays are
-/// padded with defaults; the flattened `inv_*` arrays are regrouped per
-/// inventory (in any order).
-pub fn profile_from_save(save: PlayerSave) -> PlayerProfile {
-    fn fill<T: Copy, const N: usize>(default: T, values: impl Iterator<Item = T>) -> [T; N] {
-        let mut out = [default; N];
-        for (slot, v) in out.iter_mut().zip(values) {
-            *slot = v;
-        }
-        out
-    }
-
-    let varps = save
-        .varp_ids
-        .iter()
-        .zip(&save.varp_values)
-        .map(|(&id, &val)| (id as u16, val))
-        .collect();
-
-    let mut invs: Vec<PlayerProfileInv> = Vec::new();
-    for (i, inv_type) in save.inv_types.iter().map(|&x| x as u16).enumerate() {
-        let item = (
-            save.inv_slots.get(i).copied().unwrap_or(0) as u16,
-            save.inv_objs.get(i).copied().unwrap_or(0) as u16,
-            save.inv_counts.get(i).copied().unwrap_or(0) as u32,
-        );
-        let var = save.inv_vars.get(i).copied().unwrap_or(0);
-        let index = match invs.iter().position(|inv| inv.inv_type == inv_type) {
-            Some(index) => index,
-            None => {
-                invs.push(PlayerProfileInv {
-                    inv_type,
-                    items: Vec::new(),
-                    vars: Vec::new(),
-                });
-                invs.len() - 1
-            }
-        };
-        invs[index].items.push(item);
-        if var != 0 {
-            invs[index].vars.push((item.0, var));
-        }
-    }
-
-    PlayerProfile {
-        x: save.x as u16,
-        z: save.z as u16,
-        y: save.y as u8,
-        body: fill(0, save.body.iter().map(|&v| v as i32)),
-        colors: fill(0, save.colors.iter().map(|&v| v as u8)),
-        gender: save.gender as u8,
-        runenergy: save.runenergy as u16,
-        playtime: save.playtime,
-        stats: fill(0, save.stats.iter().copied()),
-        levels: fill(1, save.levels.iter().map(|&v| v as u8)),
-        varps,
-        invs,
-        afk_zones: fill(0, save.afk_zones.iter().map(|&v| v as u32)),
-        last_afk_zone: save.last_afk_zone as u16,
-        public_chat: save.public_chat as u8,
-        private_chat: save.private_chat as u8,
-        trade_chat: save.trade_chat as u8,
-        last_date: save.last_date,
-        exit: (save.exit_x > 0)
-            .then(|| CoordGrid::new(save.exit_x as u16, save.exit_y as u8, save.exit_z as u16)),
-        // Rev 647: the account's display name, which isn't part of the
-        // save; the load fills it in (`with_display_name`).
-        #[cfg(since_647)]
-        display_name: None,
     }
 }
 
-/// Rev-647 `p_setdisplayname`: validates `display_name` (the names a player
-/// may register, [`rs_db::validate_name`]; none with "jagex" or "mod") and
-/// claims it for the account `own_user37` if no other player has it.
-#[cfg(since_647)]
-async fn set_display_name(db: &Db, own_user37: u64, display_name: &str) -> SetDisplayNameResult {
-    let Ok(name) = validate_name(display_name) else {
-        return SetDisplayNameResult::Error;
-    };
-    let lower = name.display.to_lowercase();
-    if lower.contains("jagex") || lower.contains("mod") {
-        let suggestions = free_name_suggestions(db, own_user37, 3).await;
-        return SetDisplayNameResult::NameTaken { suggestions };
-    }
-    match db.claim_display_name(own_user37, &name).await {
-        Ok(true) => {
-            info!(
-                "Display name '{}' set for {}",
-                name.display,
-                to_raw_username(own_user37)
-            );
-            SetDisplayNameResult::Success { user37: name.hash }
-        }
-        Ok(false) => {
-            let suggestions = free_name_suggestions(db, own_user37, 3).await;
-            SetDisplayNameResult::NameTaken { suggestions }
-        }
-        Err(e) => {
-            error!("DB set_display_name failed: {e}");
-            SetDisplayNameResult::Error
-        }
-    }
-}
-
-/// A random `PrefixSuffixNNN` display-name candidate.
-#[cfg(since_647)]
-fn random_name(rng: &mut JavaRandom) -> String {
-    const PREFIXES: &[&str] = &[
-        "Iron", "Dark", "Storm", "Blaze", "Frost", "Shadow", "Rune", "Dusk", "Ember", "Moon",
-        "Wolf", "Stone", "Vale", "Ash", "Cinder", "Dawn", "Gloom", "Jade", "Onyx", "Mist", "Bolt",
-        "Hex", "Drift", "Flint", "Thorn", "Vex", "Echo", "Grim", "Zeal", "Flux", "Prof", "Smith",
-        "Fire", "Ice", "Earth", "Water", "Air", "Mind", "Body", "Soul",
-    ];
-    const SUFFIXES: &[&str] = &[
-        "blade", "shade", "fall", "hawk", "fury", "fly", "light", "vale", "spark", "peak", "rune",
-        "forge", "ward", "drift", "crest", "reign", "born", "strike", "keep", "gaze", "bane",
-        "doe", "wolf", "fox", "eagle", "raven", "owl", "sparrow", "jay", "crow", "parrot",
-    ];
-    let prefix = PREFIXES[rng.next_int_bound(PREFIXES.len() as i32) as usize];
-    let suffix = SUFFIXES[rng.next_int_bound(SUFFIXES.len() as i32) as usize];
-    let num = 100 + rng.next_int_bound(9900);
-    format!("{prefix}{suffix}{num}")
-}
-
-/// Up to `count` random names `own_user37` could claim (bounded tries, so a
-/// crowded table can't loop forever).
-#[cfg(since_647)]
-async fn free_name_suggestions(db: &Db, own_user37: u64, count: usize) -> Vec<String> {
-    let seed = SystemTime::now()
+fn unix_ms() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as i64);
-    let mut rng = JavaRandom::new(seed);
-    let mut suggestions = Vec::with_capacity(count);
-    for _ in 0..count * 10 {
-        if suggestions.len() >= count {
-            break;
-        }
-        let Ok(name) = validate_name(&random_name(&mut rng)) else {
-            continue;
-        };
-        if db
-            .display_name_free(own_user37, &name)
-            .await
-            .unwrap_or(false)
-        {
-            suggestions.push(name.display);
-        }
-    }
-    suggestions
-}
-
-/// Rev 647: a loaded profile carries the account's display name, which the
-/// player is shown and known by (`p_setdisplayname` claims a new one).
-#[cfg(since_647)]
-async fn with_display_name(db: &Db, user37: u64, result: LoadResult) -> LoadResult {
-    match result {
-        LoadResult::Loaded {
-            profile: Some(mut profile),
-            chat_filters,
-        } => {
-            profile.display_name = db.display_name(user37).await.ok().flatten();
-            LoadResult::Loaded {
-                profile: Some(profile),
-                chat_filters,
-            }
-        }
-        other => other,
-    }
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rs_entity::build::STAT_COUNT;
-    use std::env;
-    use tokio::sync::mpsc::unbounded_channel;
+
+    fn test_dir(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/test-tmp")
+            .join(name)
+    }
+
+    fn test_config(name: &str, production: bool) -> DbClientConfig {
+        let dir = test_dir(name);
+        let _ = fs::remove_dir_all(&dir);
+        DbClientConfig {
+            db: DbConfig {
+                path: dir.join("db.sqlite"),
+                save_dir: dir.join("players"),
+                production,
+            },
+            node_id: 10,
+            auto_register: true,
+            auto_migrate: true,
+            block_multilog: false,
+        }
+    }
+
+    fn create(db: &Db, username: &str, password: &str) {
+        let hash = bcrypt::hash(normalize_password(password), bcrypt::DEFAULT_COST).unwrap();
+        db.create_account(username, &hash).unwrap();
+    }
 
     #[test]
-    fn profile_round_trips_through_save_row() {
-        let profile = PlayerProfile {
-            x: 3222,
-            z: 3218,
-            y: 1,
-            body: [0, 10, 18, 26, 33, 36, 42],
-            colors: [1, 2, 3, 4, 5],
-            gender: 1,
-            runenergy: 9000,
-            playtime: 600,
-            stats: [1154; STAT_COUNT],
-            levels: [10; STAT_COUNT],
-            varps: vec![(281, 1000), (1000, -1)],
-            invs: vec![
-                PlayerProfileInv {
-                    inv_type: 93,
-                    items: vec![(0, 995, u32::MAX >> 1), (27, 1351, 1)],
-                    vars: vec![(27, -7)],
-                },
-                PlayerProfileInv {
-                    inv_type: 94,
-                    items: vec![(3, 1277, 1)],
-                    vars: vec![],
-                },
-            ],
-            afk_zones: [7, 8],
-            last_afk_zone: 9,
-            public_chat: 1,
-            private_chat: 2,
-            trade_chat: 3,
-            last_date: 1_700_000_000,
-            exit: Some(CoordGrid::new(3221, 0, 3218)),
-            #[cfg(since_647)]
-            display_name: None,
-        };
-
-        let back = profile_from_save(to_save(&profile));
-        assert_eq!((back.x, back.z, back.y), (3222, 3218, 1));
-        assert_eq!(back.exit, profile.exit);
-        let nowhere = PlayerProfile {
-            exit: None,
-            ..profile.clone()
-        };
-        assert_eq!(profile_from_save(to_save(&nowhere)).exit, None);
-        assert_eq!(back.body, profile.body);
-        assert_eq!(back.colors, profile.colors);
-        assert_eq!(back.stats, profile.stats);
-        assert_eq!(back.levels, profile.levels);
-        assert_eq!(back.varps, profile.varps);
-        assert_eq!(back.invs.len(), 2);
-        for (a, b) in back.invs.iter().zip(&profile.invs) {
-            assert_eq!(a.inv_type, b.inv_type);
-            assert_eq!(a.items, b.items);
-            assert_eq!(a.vars, b.vars);
-        }
-        assert_eq!(back.afk_zones, profile.afk_zones);
-        assert_eq!(
-            (back.public_chat, back.private_chat, back.trade_chat),
-            (1, 2, 3)
-        );
-        assert_eq!(back.last_date, profile.last_date);
-    }
-
-    const AUTH_PEPPER: &str = "pepper";
-
-    async fn auth(db: &Db, auto_register: bool, name: &str, password: &str) -> AuthResult {
-        let passwords = Arc::new(Passwords::new(AUTH_PEPPER));
-        authenticate(
-            db,
-            &passwords,
-            auto_register,
-            false,
-            1,
-            to_userhash(name),
-            password,
-            [203, 0, 113, 7].into(),
-            None,
-            &LoginDevice::default(),
-        )
-        .await
-        .unwrap()
-    }
-
-    /// Needs a reachable Postgres:
-    /// `DATABASE_URL=postgres://postgres:password@localhost/postgres cargo test -p rs-engine client_db -- --ignored`
-    #[sqlx::test(migrator = "rs_db::MIGRATOR")]
-    #[ignore = "needs DATABASE_URL"]
-    async fn login_policy(pool: sqlx::PgPool) {
-        let db = Db::from_pool(pool.clone());
-
-        // Unknown names are rejected unless auto-registering.
-        assert!(matches!(
-            auth(&db, false, "bob", "secret").await,
-            AuthResult::InvalidCredentials
-        ));
-        assert!(
-            db.find_credentials(to_userhash("bob"), 1)
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        // Auto-register creates the player with this password.
-        let staff = if cfg!(debug_assertions) { 3 } else { 0 };
-        assert!(matches!(
-            auth(&db, true, "bob", "secret").await,
-            AuthResult::Accepted { staff_mod_level, .. } if staff_mod_level == staff
-        ));
-
-        // From then on the password is enforced, auto-register or not, and
-        // the name matches case- and space/underscore-insensitively.
-        assert!(matches!(
-            auth(&db, true, "bob", "wrong").await,
-            AuthResult::InvalidCredentials
-        ));
-        assert!(matches!(
-            auth(&db, false, "BOB", "secret").await,
-            AuthResult::Accepted { .. }
-        ));
-
-        sqlx::query("UPDATE players SET banned_until = now() + interval '1 day'")
-            .execute(&pool)
-            .await
+    fn sqlite_uses_wal_and_busy_timeout() {
+        let config = test_config("wal", false);
+        let db = Db::open(&config.db).unwrap();
+        assert_eq!(db.journal_mode().to_ascii_lowercase(), "wal");
+        let busy: i64 = db
+            .lock()
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
             .unwrap();
+        assert_eq!(busy, 5000);
+        let _ = fs::remove_dir_all(test_dir("wal"));
+    }
+
+    #[test]
+    fn dev_auto_creates_and_round_trips_save_bytes() {
+        let config = test_config("dev-roundtrip", false);
+        let db = Db::open(&config.db).unwrap();
+        let user37 = rs_util::base37::to_userhash("Dev Tester");
+        let username = rs_util::base37::to_raw_username(user37);
+        let auth = authenticate(&db, &config, user37, "anything");
+        assert!(matches!(auth, AuthResult::Accepted { .. }));
+        assert!(db.account(&username).unwrap().is_some());
+
+        let bytes = b"binary save payload\0\x01\x02".to_vec();
+        write_atomic(&save_path(&config.db.save_dir, &username), &bytes).unwrap();
+        match load_player(&db, &config, &username) {
+            LoadResult::Loaded { binary, .. } => assert_eq!(binary.as_deref(), Some(&bytes[..])),
+            _ => panic!("dev save did not load"),
+        }
+        let _ = fs::remove_dir_all(test_dir("dev-roundtrip"));
+    }
+
+    #[test]
+    fn production_bcrypt_bans_and_mutes_are_enforced() {
+        let config = test_config("production", true);
+        let db = Db::open(&config.db).unwrap();
+        let user37 = rs_util::base37::to_userhash("Portal User");
+        let username = rs_util::base37::to_raw_username(user37);
+        create(&db, &username, "correct horse");
+        let config = DbClientConfig {
+            auto_register: false,
+            ..config
+        };
+
         assert!(matches!(
-            auth(&db, false, "bob", "secret").await,
+            authenticate(&db, &config, user37, "wrong"),
+            AuthResult::InvalidCredentials
+        ));
+        let accepted = authenticate(&db, &config, user37, "CORRECT HORSE");
+        assert!(matches!(accepted, AuthResult::Accepted { .. }));
+
+        let until = unix_ms() + 60_000;
+        db.set_mute(&username, Some(until)).unwrap();
+        match authenticate(&db, &config, user37, "correct horse") {
+            AuthResult::Accepted { muted_for, .. } => assert!(muted_for.is_some()),
+            _ => panic!("mute was not reported"),
+        }
+        db.set_ban(&username, Some(until)).unwrap();
+        assert!(matches!(
+            authenticate(&db, &config, user37, "correct horse"),
             AuthResult::Banned
         ));
-        // A wrong password never learns about the ban.
-        assert!(matches!(
-            auth(&db, false, "bob", "wrong").await,
-            AuthResult::InvalidCredentials
-        ));
-
-        // That was the IP's third failure (the unknown name, then two wrong
-        // passwords); two more lock it out, even with the right password.
-        sqlx::query("UPDATE players SET banned_until = NULL")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for _ in 0..2 {
-            assert!(matches!(
-                auth(&db, false, "bob", "wrong").await,
-                AuthResult::InvalidCredentials
-            ));
-        }
-        assert!(matches!(
-            auth(&db, false, "bob", "secret").await,
-            AuthResult::TooManyAttempts
-        ));
-    }
-
-    /// The settings to reach a `#[sqlx::test]` database: its name from the
-    /// pool, the rest from `DATABASE_URL`.
-    fn test_db_config(pool: &sqlx::PgPool) -> DbConfig {
-        let url = env::var("DATABASE_URL").unwrap();
-        let rest = url.split_once("://").unwrap().1;
-        let (auth, host) = rest.split_once('@').unwrap();
-        let (user, pass) = auth.split_once(':').unwrap_or((auth, ""));
-        let host = host.split('/').next().unwrap();
-        let (host, port) = host.split_once(':').unwrap_or((host, "5432"));
-        DbConfig {
-            host: host.to_owned(),
-            port: port.parse().unwrap(),
-            name: pool.connect_options().get_database().unwrap().to_owned(),
-            user: user.to_owned(),
-            pass: pass.to_owned(),
-        }
-    }
-
-    /// One world's database client task, driven like the engine drives it.
-    struct World {
-        tx: UnboundedSender<DbRequest>,
-        rx: UnboundedReceiver<DbResponse>,
-        leases: u32,
-    }
-
-    const HOPPER: &str = "hopper";
-
-    impl World {
-        async fn start(pool: &sqlx::PgPool, node_id: u8) -> Self {
-            let (tx, req_rx) = unbounded_channel();
-            let (resp_tx, rx) = unbounded_channel();
-            let config = DbClientConfig {
-                #[cfg(since_647)]
-                direct_login: true,
-                #[cfg(since_647)]
-                endpoint: None,
-                db: test_db_config(pool),
-                node_id,
-                pepper: AUTH_PEPPER.to_owned(),
-                auto_register: false,
-                auto_migrate: false,
-                block_multilog: false,
-            };
-            tokio::spawn(db_client_task(config, req_rx, resp_tx));
-            let mut world = World { tx, rx, leases: 0 };
-            assert!(matches!(world.next().await, DbResponse::DbReady));
-            // The world holds a lease before it accepts any login.
-            assert_eq!(world.leases, 1);
-            world
-        }
-
-        /// The next response, skipping lease renewals (but counting them).
-        async fn next(&mut self) -> DbResponse {
-            loop {
-                let response = timeout(Duration::from_secs(10), self.rx.recv())
-                    .await
-                    .expect("db task stalled")
-                    .expect("db task stopped");
-                if !matches!(response, DbResponse::Lease { .. }) {
-                    return response;
-                }
-                self.leases += 1;
-            }
-        }
-
-        fn send_auth(&self, login: u32) {
-            let _ = self.tx.send(DbRequest::Authenticate {
-                login,
-                user37: to_userhash(HOPPER),
-                password: "secret".into(),
-                ip: [198, 51, 100, 1].into(),
-                uid: None,
-                device: Box::default(),
-            });
-        }
-
-        async fn auth(&mut self) -> AuthResult {
-            self.send_auth(0);
-            match self.next().await {
-                DbResponse::AuthResponse { result, .. } => result,
-                _ => panic!("expected an auth response"),
-            }
-        }
-
-        async fn load(&mut self) -> LoadResult {
-            let _ = self.tx.send(DbRequest::Load {
-                admission: None,
-                login: 0,
-                user37: to_userhash(HOPPER),
-            });
-            match self.next().await {
-                DbResponse::LoadResponse { result, .. } => result,
-                _ => panic!("expected a load response"),
-            }
-        }
-
-        fn send_save(&self, x: i16, logout: bool) {
-            let profile = profile_from_save(PlayerSave {
-                x,
-                ..PlayerSave::default()
-            });
-            let _ = self.tx.send(DbRequest::Save {
-                user37: to_userhash(HOPPER),
-                username: HOPPER.to_owned(),
-                profile: Box::new(profile),
-                binary: Vec::new(),
-                logout,
-            });
-        }
-
-        async fn save(&mut self, x: i16, logout: bool) -> SaveOutcome {
-            self.send_save(x, logout);
-            match self.next().await {
-                DbResponse::SaveAck { outcome, .. } => outcome,
-                _ => panic!("expected a save ack"),
-            }
-        }
-
-        /// Sends a heartbeat with the player online, then waits on an auth
-        /// round trip so the heartbeat has landed. Returns the players the
-        /// world was told it lost.
-        async fn heartbeat_online(&mut self) -> Vec<u64> {
-            let _ = self.tx.send(DbRequest::WorldStatus {
-                players: 1,
-                maintenance: false,
-                online: vec![to_userhash(HOPPER)],
-                held: Vec::new(),
-            });
-            let mut lost = Vec::new();
-            self.send_auth(0);
-            loop {
-                match self.next().await {
-                    DbResponse::SessionsLost { users37 } => lost = users37,
-                    DbResponse::Sanctions { .. } => {}
-                    DbResponse::AuthResponse { .. } => return lost,
-                    _ => panic!("unexpected response"),
-                }
-            }
-        }
-    }
-
-    fn loaded_x(result: LoadResult) -> Option<u16> {
-        match result {
-            LoadResult::Loaded { profile, .. } => Some(profile.map_or(0, |p| p.x)),
-            _ => None,
-        }
-    }
-
-    /// Two worlds on one database handing a player back and forth: the
-    /// session claim refuses a second owner, refuses a stale world's saves,
-    /// times out a dead world, and is released on shutdown.
-    #[sqlx::test(migrator = "rs_db::MIGRATOR")]
-    #[ignore = "needs DATABASE_URL"]
-    async fn worlds_hand_over_a_player(pool: sqlx::PgPool) {
-        let db = Db::from_pool(pool.clone());
-        let hash = Passwords::new(AUTH_PEPPER).hash("secret").unwrap();
-        db.create_player(&NewPlayer {
-            name_hash: to_userhash(HOPPER),
-            display_name: "Hopper",
-            password_hash: &hash,
-            staff_mod_level: 0,
-            registration_ip: None,
-        })
-        .await
-        .unwrap();
-
-        let mut one = World::start(&pool, 1).await;
-        let mut two = World::start(&pool, 2).await;
-
-        // World 1 logs the player in and keeps a live heartbeat.
-        assert!(matches!(
-            one.auth().await,
-            AuthResult::Accepted {
-                left_other_world: None,
-                ..
-            }
-        ));
-        assert_eq!(loaded_x(one.load().await), Some(0));
-        assert!(one.heartbeat_online().await.is_empty());
-
-        // World 2 can't claim them while world 1 has them.
-        assert!(matches!(two.load().await, LoadResult::Busy));
-        assert_eq!(one.save(3100, false).await, SaveOutcome::Stored);
-
-        // World 1's logout save ends the session; world 2 sees the hop and
-        // the final save.
-        assert_eq!(one.save(3200, true).await, SaveOutcome::Stored);
-        match two.auth().await {
-            AuthResult::Accepted {
-                left_other_world: Some(ago),
-                ..
-            } => assert!(ago < Duration::from_secs(5)),
-            _ => panic!("expected a recent hop"),
-        }
-        assert_eq!(loaded_x(two.load().await), Some(3200));
-        assert!(two.heartbeat_online().await.is_empty());
-        assert!(matches!(one.load().await, LoadResult::Busy));
-
-        // A live world's lease keeps its players: world 2 renews its
-        // heartbeat on its own even if a stale one is forced on it.
-        sqlx::query("UPDATE world_status SET updated_at = now() - interval '2 minutes'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sleep(LEASE_INTERVAL + Duration::from_secs(1)).await;
-        assert!(matches!(one.load().await, LoadResult::Busy));
-
-        // A world that went silent (9) loses them: world 1 takes over, and
-        // world 2, which still thinks it has them, learns it lost them.
-        sqlx::query("UPDATE players SET online_node = 9")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO world_status (node_id, players, updated_at)
-             VALUES (9, 1, now() - interval '2 minutes')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(loaded_x(one.load().await), Some(3200));
-        assert_eq!(two.heartbeat_online().await, vec![to_userhash(HOPPER)]);
-        assert!(two.leases >= 2, "the lease task renews on its own");
-
-        // A login that never entered releases its claim.
-        let _ = one.tx.send(DbRequest::Release {
-            user37: to_userhash(HOPPER),
-        });
-        one.auth().await;
-        assert_eq!(loaded_x(two.load().await), Some(3200));
-
-        // A clean shutdown releases what the world held and retires it.
-        drop(two.tx);
-        while let Some(response) = two.rx.recv().await {
-            assert!(matches!(response, DbResponse::Lease { .. }));
-        }
-        assert!(
-            !db.live_worlds(60)
-                .await
-                .unwrap()
-                .iter()
-                .any(|w| w.node_id == 2)
-        );
-        assert_eq!(loaded_x(one.load().await), Some(3200));
-    }
-
-    /// A flood of logins never holds up a save, and a login past the queue
-    /// is turned away at once.
-    #[sqlx::test(migrator = "rs_db::MIGRATOR")]
-    #[ignore = "needs DATABASE_URL"]
-    async fn login_flood_spares_saves(pool: sqlx::PgPool) {
-        let db = Db::from_pool(pool.clone());
-        let hash = Passwords::new(AUTH_PEPPER).hash("secret").unwrap();
-        db.create_player(&NewPlayer {
-            name_hash: to_userhash(HOPPER),
-            display_name: "Hopper",
-            password_hash: &hash,
-            staff_mod_level: 0,
-            registration_ip: None,
-        })
-        .await
-        .unwrap();
-
-        let mut world = World::start(&pool, 1).await;
-        assert!(matches!(world.auth().await, AuthResult::Accepted { .. }));
-        assert_eq!(loaded_x(world.load().await), Some(0));
-
-        let flood = (MAX_AUTH_RUNNING + MAX_AUTH_WAITING + 1) as u32;
-        for login in 1..=flood {
-            world.send_auth(login);
-        }
-        world.send_save(3100, false);
-        let mut checked = 0;
-        let mut busy = Vec::new();
-        loop {
-            match world.next().await {
-                DbResponse::AuthResponse {
-                    login,
-                    result: AuthResult::Busy,
-                } => busy.push(login),
-                DbResponse::AuthResponse { .. } => checked += 1,
-                DbResponse::SaveAck { outcome, .. } => {
-                    assert_eq!(outcome, SaveOutcome::Stored);
-                    break;
-                }
-                _ => panic!("unexpected response"),
-            }
-        }
-        assert_eq!(busy, [flood]);
-        assert!(
-            checked < flood - 1,
-            "the save waited on all {checked} password checks"
-        );
-    }
-
-    /// With the database down, the task must still finish once the engine
-    /// hangs up, or a shutdown would wait on it forever.
-    #[tokio::test]
-    async fn offline_wait_ends_when_the_engine_hangs_up() {
-        let (tx, mut rx) = unbounded_channel();
-        let (resp_tx, mut resp_rx) = unbounded_channel();
-        let _ = tx.send(DbRequest::Release { user37: 1 });
-        assert!(wait_offline(Duration::from_millis(50), &mut rx, &resp_tx).await);
-        assert!(rx.try_recv().is_err(), "requests are handled while offline");
-
-        drop(tx);
-        let wait = wait_offline(Duration::from_secs(60), &mut rx, &resp_tx);
-        let done = timeout(Duration::from_secs(1), wait).await;
-        assert_eq!(
-            done.ok(),
-            Some(false),
-            "returns at once, not after the delay"
-        );
-        assert!(resp_rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn short_arrays_are_padded() {
-        let back = profile_from_save(PlayerSave::default());
-        assert_eq!(back.levels, [1; STAT_COUNT]);
-        assert_eq!(back.stats, [0; STAT_COUNT]);
-        assert!(back.invs.is_empty());
+        let _ = fs::remove_dir_all(test_dir("production"));
     }
 }

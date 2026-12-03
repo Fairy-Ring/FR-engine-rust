@@ -5,54 +5,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use tracing::error;
 
 impl Engine {
-    /// Processes the output phase of the engine tick cycle.
-    ///
-    /// For each active player, within a panic-catching boundary, encodes
-    /// and flushes all outbound data accumulated during the tick:
-    ///
-    /// 1. Computes coordinate deltas and level-change flags.
-    /// 2. Encodes player info (nearby player updates, appearance, movement).
-    /// 3. Encodes NPC info (nearby NPC updates, movement, animations).
-    /// 4. Sends map rebuild packets if the player changed levels.
-    /// 5. Writes player info and NPC info packets.
-    /// 6. Sends zone update packets for zones the player observes.
-    /// 7. Sends inventory change packets for modified inventories.
-    /// 8. Sends stat change packets for modified skills.
-    /// 9. Updates AFK zone tracking.
-    /// 10. Flushes the player's output buffer to the network channel.
-    ///
-    /// Each player is encoded in their slot. Only a replay keyframe takes
-    /// them out of it, and they always go back, even after a panic. Players
-    /// that panic are emergency-removed.
-    ///
-    /// # Side Effects
-    ///
-    /// * Writes encoded packets to each player's output buffer.
-    /// * Flushes output buffers to the network transport.
-    /// * May emergency-remove players that cause panics.
-    ///
-    /// # Call Stack
-    ///
-    /// **Called by:** `Engine::cycle`
-    /// **Calls:** `player_info`, `npc_info`, `update_map`, `update_zones`,
-    ///   `update_invs`, `update_stats`, `update_afk_zones`, `encode`
+    /// Encodes and flushes every player's output for this tick. Players that
+    /// panic are emergency-removed, and their slots are restored first.
     pub(crate) fn outputs(&mut self) {
         let pids = self.player_list.take_pids();
         let mut start = 0;
-        // Held out here, so a panic mid-keyframe can't drop the player: they
-        // go back in their slot for the emergency removal to save.
-        let mut taken = None;
         loop {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 for &pid in &pids[start..] {
-                    if self.process_output(pid) {
-                        taken = self.player_list.players[pid as usize].take();
-                        #[cfg(before_530)]
-                        if let Some(active) = &mut taken {
-                            self.replay_keyframe(active);
-                        }
-                        self.player_list.players[pid as usize] = taken.take();
-                    }
+                    self.process_output(pid);
                     start += 1;
                 }
             }));
@@ -60,9 +21,6 @@ impl Engine {
                 Ok(()) => break,
                 Err(panic) => {
                     let pid = pids[start];
-                    if let Some(active) = taken.take() {
-                        self.player_list.players[pid as usize] = Some(active);
-                    }
                     let msg = panic_message(&panic);
                     error!("panic during output processing for pid {pid}: {msg}");
                     self.emergency_remove_player(pid);
@@ -73,12 +31,11 @@ impl Engine {
         self.player_list.put_pids(pids);
     }
 
-    /// Encodes player `pid`'s output in their slot. Whether a replay
-    /// keyframe is due.
+    /// Encodes player `pid`'s output in their slot.
     #[inline(always)]
-    fn process_output(&mut self, pid: u16) -> bool {
+    fn process_output(&mut self, pid: u16) {
         let Some((active, others)) = self.player_list.split(pid) else {
-            return false;
+            return;
         };
         let dx = (active.player.pathing.last_coord.x() as i32
             - active.player.pathing.coord.x() as i32)
@@ -120,6 +77,5 @@ impl Engine {
         active.update_stats();
         active.player.update_afk_zones();
         active.encode();
-        active.watch.keyframe_due()
     }
 }

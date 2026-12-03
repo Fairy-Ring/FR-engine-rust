@@ -238,7 +238,7 @@ impl Engine {
                 match (active.npc.lifecycle, active.npc.active) {
                     // npc_del
                     (EntityLifeTime::Respawn, false) => {
-                        Self::respawn_npc(&mut self.zones, active, self.cache);
+                        Self::respawn_npc(&mut self.zones, active, &self.cache);
                         engine_mut().ai_spawn(active.npc.uid, active.npc.base_type);
                     }
                     // npc_changetype

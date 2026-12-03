@@ -1,7 +1,7 @@
 use crate::clients::client_ether::{EtherInbound, EtherOutbound, MAX_IGNORES};
+use crate::db_types::chat_channel;
 #[cfg(before_742)]
 use crate::handlers::message_public::MAX_CHAT_CHARS;
-use rs_db::chat_channel;
 pub use rs_entity::player::{
     CHAT_MODE_CLAN, CHAT_MODE_FRIENDS_CHAT, CHAT_MODE_GUEST_CLAN, chat_filters_valid,
     checked_chat_filters,

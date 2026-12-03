@@ -7,7 +7,6 @@ use crate::handlers::op_common::{
 };
 #[cfg(since_647)]
 use crate::handlers::oplocu;
-use crate::watch::{Target, Using};
 use rs_grid::CoordGrid;
 use rs_protocol::network::game::client::oploct::OpLocT;
 use rs_vm::ScriptError;
@@ -24,14 +23,6 @@ impl ClientGameHandler for OpLocT {
         if transmitted_inv(active, com).is_some() {
             return oplocu::handle(self.x, self.z, loc, com, self.slot, self.obj.g2(), active);
         }
-        active.watch_use(
-            Using::Spell(com),
-            Target::Loc {
-                id: loc,
-                x: self.x,
-                z: self.z,
-            },
-        );
         if active.player.state.delayed {
             active.unset_map_flag();
             return Ok(());

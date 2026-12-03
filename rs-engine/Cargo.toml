@@ -24,15 +24,13 @@ rs-io = { workspace = true }
 rs-protocol = { workspace = true }
 rs-pathfinder = { workspace = true }
 rs-util = { workspace = true }
-rs-db = { workspace = true }
 
 tracing = { workspace = true }
 tokio = { workspace = true }
 num_enum = { workspace = true }
 rustc-hash = { workspace = true }
-serde_json = { workspace = true }
-flate2 = { workspace = true }
-zstd = { workspace = true }
+rusqlite = { workspace = true }
+bcrypt = { workspace = true }
 rs-ver = { workspace = true }
 
 [features]
@@ -45,6 +43,3 @@ rs-ver = { workspace = true }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-sqlx = { workspace = true }

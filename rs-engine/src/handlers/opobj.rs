@@ -2,7 +2,6 @@ use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::core::engine;
 use crate::handlers::ClientGameHandler;
 use crate::handlers::op_common::{in_build_area, zone_obj};
-use crate::watch::Op;
 use rs_entity::InteractionTarget;
 use rs_grid::CoordGrid;
 use rs_protocol::network::game::client::opobj1::OpObj1;
@@ -95,7 +94,6 @@ impl ClientGameHandler for OpObj5 {
 #[cfg(since_530)]
 impl ClientGameHandler for OpObj6 {
     fn handle(self, active: &mut ActivePlayer) -> Result<(), ScriptError> {
-        active.watch_op(Op::Other);
         #[cfg(since_742)]
         {
             let y = active.player.pathing.coord.y();
@@ -155,12 +153,6 @@ fn handle(
     obj_id: u16,
     active: &mut ActivePlayer,
 ) -> Result<(), ScriptError> {
-    active.watch_op(Op::Obj {
-        op,
-        id: TypeId::new(obj_id),
-        x,
-        z,
-    });
     if active.player.state.delayed {
         active.unset_map_flag();
         return Ok(());

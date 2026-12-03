@@ -44,7 +44,7 @@ pub fn register_ops() -> OpsRegistry<EngineHost<Engine>> {
     ops.extend(ops::string::build::<Engine>());
     ops.extend(ops::r#struct::build::<Engine>());
     ops.extend(ops::vars::build());
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     ops.extend(ops::region::build::<Engine>());
     #[cfg(since_647)]
     ops.extend(ops::controller::build::<Engine>());

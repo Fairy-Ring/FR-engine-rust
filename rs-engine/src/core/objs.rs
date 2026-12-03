@@ -87,7 +87,8 @@ impl Engine {
         duration: u64,
     ) -> ObjSerial {
         let receiver37 = receiver.map(|uid| uid.username37());
-        let obj_type = self.cache.objs.get_by_id(obj.id());
+        let cache = self.cache.clone();
+        let obj_type = cache.objs.get_by_id(obj.id());
 
         let stackable = obj_type.is_some_and(|t| t.stackable);
 

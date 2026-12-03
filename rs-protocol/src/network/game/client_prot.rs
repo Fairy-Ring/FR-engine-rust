@@ -701,7 +701,8 @@ client_prot! {
     IgnoreListAdd = 255, // NXT naming
 }
 
-#[cfg(rev = "289")]
+// TODO(M1-377): replace the borrowed 289 client opcodes with 377's table.
+#[cfg(any(rev = "289", rev = "377"))]
 client_prot! {
     OpObj2 = 4, // NXT naming
     OpLoc1 = 10, // NXT naming

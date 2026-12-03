@@ -103,7 +103,7 @@ impl Engine {
                 }
                 if let Some(tx) = &self.db_tx {
                     let profile = self.profile_of(active);
-                    let binary = save_binary(&profile, self.cache);
+                    let binary = save_binary(&profile, &self.cache);
                     let _ = tx.send(DbRequest::Save {
                         user37: active.uid().username37(),
                         username: active.uid().username(),

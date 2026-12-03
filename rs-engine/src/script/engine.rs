@@ -4,7 +4,7 @@ use crate::active_player::ActivePlayer;
 use crate::clients::client_db::DbRequest;
 use crate::core::{Engine, ObjDelayedRequest};
 use crate::counters::{self, COUNTERS};
-#[cfg(since_530)]
+#[cfg(since_377)]
 use crate::region::REGION_X;
 use crate::script::errors::{Context, Subject};
 use rs_entity::StaffModLevel;
@@ -64,7 +64,7 @@ use rs_var::VarSet;
 use rs_ver::TypeId;
 #[cfg(since_647)]
 use rs_vm::ControllerUid;
-#[cfg(since_530)]
+#[cfg(since_377)]
 use rs_vm::RegionUid;
 use rs_vm::ScriptError;
 #[cfg(since_530)]
@@ -548,10 +548,10 @@ impl ScriptEngine for Engine {
             }
         }
         let vars = VarSet::new(self.cache.varns.types.iter().map(|v| v.var_type));
-        let mut active = ActiveNpc::new(id, 0, coord, npc_type.size, vars, self.cache);
+        let mut active = ActiveNpc::new(id, 0, coord, npc_type.size, vars, &self.cache);
         active.npc.lifecycle = EntityLifeTime::Despawn;
         active.npc.lifecycle_at = Some(duration.max(1) as u32);
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         if duration == 0 && coord.x() >= REGION_X {
             active.npc.lifecycle_at = None;
         }
@@ -1437,29 +1437,29 @@ impl ScriptEngine for Engine {
                 .contains(&area)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_find(&self, coord: CoordGrid) -> Option<RegionUid> {
         self.regions
             .find(coord.x(), coord.z())
             .map(|region| region.uid)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_exists(&self, uid: RegionUid) -> bool {
         self.regions.get(uid).is_some()
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_coord(&self, uid: RegionUid, level: i32, x: i32, z: i32) -> rs_vm::Result<CoordGrid> {
         Engine::region_coord(self, uid, level, x, z)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_create(&mut self, levels: i32, east: i32, north: i32) -> rs_vm::Result<RegionUid> {
         Engine::region_create(self, levels, east, north)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_set(
         &mut self,
         uid: RegionUid,
@@ -1472,12 +1472,12 @@ impl ScriptEngine for Engine {
         Engine::region_set(self, uid, level, east, north, source, rotation)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_set_exit(&mut self, uid: RegionUid, exit: CoordGrid) -> rs_vm::Result<()> {
         Engine::region_set_exit(self, uid, exit)
     }
 
-    #[cfg(since_530)]
+    #[cfg(since_377)]
     fn region_allows(&self, from: CoordGrid, to: CoordGrid, selected: Option<RegionUid>) -> bool {
         Engine::region_allows(self, from, to, selected)
     }
@@ -1579,18 +1579,13 @@ impl ScriptEngine for Engine {
     /// **Calls:** `Watch::script_error`, `ScriptErrors::add`
     fn script_error(&mut self, fault: ScriptFault) {
         counters::add(&COUNTERS.script_errors, 1);
-        let clock = self.clock;
         let player = fault.player.and_then(|uid| {
             self.player_list
                 .get_mut(uid.pid())
                 .filter(|a| a.player.uid.packed() == uid.packed())
         });
         let context = if let Some(active) = player {
-            active
-                .watch
-                .script_error(clock, &fault.script, &fault.message);
             let coord = active.player.pathing.coord;
-            let replay_id = active.watch.recording_id();
             Context {
                 subject: if active.player.bot {
                     Subject::World
@@ -1601,8 +1596,8 @@ impl ScriptEngine for Engine {
                 x: coord.x() as i16,
                 z: coord.z() as i16,
                 y: i16::from(coord.y()),
-                replay_id,
-                replay_ms: replay_id.map(|_| active.watch.ms() as i32),
+                replay_id: None,
+                replay_ms: None,
             }
         } else if let Some(active) = fault.npc.and_then(|uid| {
             self.npc_list

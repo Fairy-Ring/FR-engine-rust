@@ -9,7 +9,7 @@ pub mod obj_serial;
 pub mod ops;
 pub mod player_uid;
 pub mod pointer;
-#[cfg(since_530)]
+#[cfg(since_377)]
 pub mod region_uid;
 pub mod register;
 pub mod session;
@@ -29,7 +29,7 @@ pub use obj_serial::ObjSerial;
 /// own id before rev 530, and from 530 the `interface << 16 | component` hash.
 pub type ComId = i32;
 pub use player_uid::PlayerUid;
-#[cfg(since_530)]
+#[cfg(since_377)]
 pub use region_uid::RegionUid;
 
 use crate::trigger::ServerTriggerType;

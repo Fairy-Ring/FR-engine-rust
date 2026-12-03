@@ -15,13 +15,13 @@ use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::clients::client_db::{profile_from_save, to_save};
 use crate::clients::client_game::create_io;
 use crate::core::{Engine, LoginAccount, LoginRequest, engine_mut};
+use crate::db_types::LoginDevice;
 use crate::handlers::client_cheat::spawn_bots;
 #[cfg(since_647)]
 use crate::phases::controller::Controllers;
 use crate::region::{login_coord, place_returning};
 use crate::save::{PlayerProfile, load_binary, save_binary};
 use rs_crypto::isaac::{Isaac, IsaacPair};
-use rs_db::LoginDevice;
 use rs_entity::build::STAT_COUNT;
 use rs_entity::{EntityLifeTime, Obj, Player, StaffModLevel};
 use rs_grid::CoordGrid;

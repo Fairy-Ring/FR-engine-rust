@@ -3,17 +3,13 @@ use crate::active_player::{ActivePlayer, EnginePlayer};
 use crate::clients::client_db::{DB_FENCE, DbRequest};
 use crate::clients::client_ether::{EtherOutbound, EtherSession, max_friends_cap};
 use crate::clients::client_game::ClientHandle;
-#[cfg(since_530)]
-use crate::console::home_for;
 use crate::core::Engine;
-#[cfg(since_530)]
-use crate::region::place_returning;
-use crate::save::*;
-use crate::watch::schedule::{self, End, Played, Schedule};
-use crate::watch::{Target, Watch, automated};
 #[cfg(since_647)]
-use rs_db::LobbyVisit;
-use rs_db::{LoginAdmission, LoginDevice, PlayedSession};
+use crate::db_types::LobbyVisit;
+use crate::db_types::{LoginAdmission, LoginDevice, PlayedSession};
+#[cfg(since_377)]
+use crate::region::{home_for, place_returning};
+use crate::save::*;
 use rs_entity::StaffModLevel;
 use rs_entity::player::checked_chat_filters;
 use rs_protocol::LoginResponse;
@@ -32,7 +28,6 @@ use rsmod::rsmod::flag::zone_flag::ZoneFlag;
 #[cfg(since_530)]
 use std::net::Ipv4Addr;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info};
 
@@ -122,8 +117,8 @@ impl Engine {
     /// exit it logs back in at, as no region outlives the world.
     pub(crate) fn profile_of(&self, active: &ActivePlayer) -> PlayerProfile {
         #[cfg_attr(before_530, allow(unused_mut))]
-        let mut profile = extract_profile(&active.player, self.cache);
-        #[cfg(since_530)]
+        let mut profile = extract_profile(&active.player, &self.cache);
+        #[cfg(since_377)]
         {
             profile.exit = self.saved_exit(active.player.pathing.coord, active.player.region_entry);
         }
@@ -179,7 +174,7 @@ impl Engine {
         let _ = tx.send(DbRequest::Save {
             user37,
             username: save.username.clone(),
-            binary: save_binary(&save.profile, self.cache),
+            binary: save_binary(&save.profile, &self.cache),
             profile: Box::new(save.profile.clone()),
             logout: true,
         });
@@ -256,35 +251,6 @@ impl Engine {
         self.release_logout(user37);
     }
 
-    /// What the anti-cheat's schedule check goes by for a login now, after
-    /// the week's sessions `played`: when the last was ended for it (not by
-    /// the player), how long the player took to come back. That's from when
-    /// the world let go of them, as a lost connection keeps the player in
-    /// the world a while (and the client reconnects itself meanwhile). A
-    /// `reconnect` login is that: the client's own, not the player's.
-    fn schedule(&self, played: &[PlayedSession], reconnect: bool) -> Schedule {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        let end = |p: &PlayedSession| p.started_ms + i64::from(p.duration_ms);
-        let return_ms = played.last().filter(|_| !reconnect).and_then(|last| {
-            let reason = End::from_name(last.end_reason.as_deref()?)?;
-            schedule::return_ms(end(last), reason, now, self.date_origin_ms)
-        });
-        Schedule {
-            history: played
-                .iter()
-                .map(|p| Played {
-                    start_ms: p.started_ms,
-                    end_ms: end(p),
-                    return_ms: p.return_ms.and_then(|r| u32::try_from(r).ok()),
-                })
-                .collect(),
-            login_ms: now,
-            return_ms,
-        }
-    }
-
     /// Finalises a validated login by creating the player session and entering
     /// the world.
     ///
@@ -325,7 +291,7 @@ impl Engine {
         profile: Option<PlayerProfile>,
         account: LoginAccount,
         pid: u16,
-        played: &[PlayedSession],
+        _played: &[PlayedSession],
     ) {
         let mut active = ActivePlayer::new(
             request.handle,
@@ -336,7 +302,7 @@ impl Engine {
         );
 
         if let Some(profile) = &profile {
-            apply_profile(profile, &mut active.player, self.cache);
+            apply_profile(profile, &mut active.player, &self.cache);
         }
         if active.player.stats.xp.iter().all(|&s| s == 0) {
             apply_new_player_defaults(&mut active.player);
@@ -419,18 +385,6 @@ impl Engine {
             };
             vec![response as u8]
         };
-        if !active.player.bot {
-            active.watch = Box::new(Watch::start(
-                uid.username37(),
-                self.node_id,
-                self.replay_tx.as_ref(),
-            ));
-            active.watch.anticheat.touch = request.device.touch;
-            active.watch.anticheat.automated = automated(&request.device);
-            active.watch.anticheat.device = Arc::new(request.device.clone());
-            active.watch.anticheat.schedule = self.schedule(played, request.reconnect);
-            active.watch.login(self.clock, &reply);
-        }
         active.handle.send(reply);
 
         info!(
@@ -583,7 +537,6 @@ impl Engine {
                 self.player_renderer.regions(),
             )
         };
-        active.watch.reconnect(clock, &reply);
         request.handle.send(reply);
 
         // Swapping the handle drops the old one: its channels close and the
@@ -593,11 +546,6 @@ impl Engine {
         *active.handle = request.handle;
         active.player.low_memory = request.low_memory;
         active.remote_ip = Some(request.remote_addr.ip());
-        // Taps from before the reconnect still look like jumps.
-        active.watch.anticheat.touch |= request.device.touch;
-        active.watch.anticheat.automated |= automated(&request.device);
-
-        active.watch.anticheat.resumed();
         active.player.logout_requested = false;
         active.player.logout_idle_requested = false;
         #[cfg(since_647)]
@@ -613,13 +561,6 @@ impl Engine {
         // NPC observer counts are decremented further down, outside this
         // borrow; the info phase re-increments them as NPCs are re-tracked.
         let nids: Vec<u16> = active.player.build_area.npcs.iter().to_vec();
-        // Clicks made before the reconnect still count as on what it showed.
-        for &nid in &nids {
-            active.watch.anticheat.lost(Target::Npc(nid), clock);
-        }
-        for pid in active.player.build_area.players.iter().to_vec() {
-            active.watch.anticheat.lost(Target::Player(pid), clock);
-        }
         #[cfg(before_647)]
         active.player.build_area.players.clear();
         #[cfg(since_647)]
@@ -850,7 +791,7 @@ impl Engine {
 
         // A player saved in region space comes back at the exit it saved,
         // before any packet goes to it.
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         if let Some(Some(profile)) = self.pending_logins[idx].profile.as_mut() {
             place_returning(profile);
         }
@@ -864,7 +805,7 @@ impl Engine {
             return;
         }
 
-        #[cfg(since_530)]
+        #[cfg(since_377)]
         if let Some(Some(profile)) = self.pending_logins[idx].profile.as_mut()
             && !rsmod::is_zone_allocated(profile.x, profile.z, profile.y)
         {

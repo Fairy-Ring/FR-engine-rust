@@ -3,6 +3,8 @@ use crate::active_player::ActivePlayer;
 use crate::clients::client_ether::EtherOutbound;
 use crate::core::engine;
 use crate::counters::{self, CHAT_PRIVATE, COUNTERS};
+#[cfg(before_647)]
+use crate::db_types::chat_channel;
 use crate::handlers::ClientGameHandler;
 #[cfg(all(since_530, before_647))]
 use crate::handlers::message_public::MAX_CHAT_CHARS;
@@ -12,8 +14,6 @@ use crate::handlers::message_public::{decode_chat, filtered_chat};
 use crate::handlers::social::forged_name;
 #[cfg(since_647)]
 use crate::social::{self, CHAT_TEXT, ChatTarget, MAX_PRIVATE_CHARS, name_key};
-#[cfg(before_647)]
-use rs_db::chat_channel;
 use rs_protocol::network::game::client::message_private::MessagePrivate;
 #[cfg(all(since_530, before_647))]
 use rs_protocol::network::game::server::message_private_echo::MessagePrivateEcho;

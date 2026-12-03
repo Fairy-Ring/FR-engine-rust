@@ -5,7 +5,6 @@ use crate::handlers::op_common::transmitted_inv;
 use crate::handlers::op_common::{action_target, in_build_area, spell_component_ok, zone_obj};
 #[cfg(since_647)]
 use crate::handlers::opobju;
-use crate::watch::{Target, Using};
 use rs_entity::InteractionTarget;
 use rs_grid::CoordGrid;
 use rs_protocol::network::game::client::opobjt::OpObjT;
@@ -23,14 +22,6 @@ impl ClientGameHandler for OpObjT {
         if transmitted_inv(active, com).is_some() {
             return opobju::handle(self.x, self.z, self.obj, com, self.slot, self.obj2, active);
         }
-        active.watch_use(
-            Using::Spell(com),
-            Target::Obj {
-                id: self.obj,
-                x: self.x,
-                z: self.z,
-            },
-        );
         if active.player.state.delayed {
             active.unset_map_flag();
             return Ok(());
