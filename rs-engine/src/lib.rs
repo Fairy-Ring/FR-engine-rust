@@ -9,7 +9,7 @@ pub mod counters;
 pub mod db_types;
 mod handlers;
 /// Headless harness for `rs-test`; see [`harness::HarnessClient`].
-#[cfg(all(feature = "harness", since_530))]
+#[cfg(all(feature = "harness", any(rev = "377", since_530)))]
 pub mod harness;
 mod info;
 mod map;

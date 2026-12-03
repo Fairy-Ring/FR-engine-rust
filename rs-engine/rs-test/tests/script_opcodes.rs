@@ -7,13 +7,16 @@
 //! script, tests included, and fails on any opcode the engine's registry has
 //! no handler for.
 
-#![cfg(since_530)]
+#![cfg(any(rev = "377", since_530))]
 
 use std::collections::BTreeMap;
 
 use rs_test::runner;
 
 /// Known gaps, each with its reason; anything else fails.
+#[cfg(rev = "377")]
+const KNOWN: &[(u16, &str)] = &[];
+#[cfg(since_530)]
 const KNOWN: &[(u16, &str)] = &[
     // 2011's resting (the musician's Listen-to): post-289, with the VM's
     // other 2011-only commands (plan 2.6).

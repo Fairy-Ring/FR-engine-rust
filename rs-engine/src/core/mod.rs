@@ -11,7 +11,7 @@ pub use cycle::{CycleResult, TickStats};
 pub use npcs::{NpcEvent, NpcEventKind, NpcList};
 pub use objs::ObjDelayedRequest;
 pub use players::{OtherPlayers, PlayerList};
-#[cfg(all(feature = "harness", since_530))]
+#[cfg(all(feature = "harness", any(rev = "377", since_530)))]
 pub use sessions::LoginAccount;
 pub use sessions::{LoginFailures, LoginRequest, LogoutSave, PendingLogin};
 pub use zones::PendingZoneEvent;

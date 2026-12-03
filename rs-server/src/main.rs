@@ -63,7 +63,11 @@ struct Args {
     pack_dir: Option<PathBuf>,
     #[arg(long, default_value = "public")]
     public_dir: PathBuf,
-    #[arg(long, default_value = ".keys/classic/private.pem")]
+    #[arg(
+        long,
+        default_value = ".keys/classic/private.pem",
+        help = "RSA private PEM used to decrypt classic revision-377 login blocks"
+    )]
     private_key: PathBuf,
     #[arg(long, env = "RS_DB_PATH", default_value = "db.sqlite")]
     db_path: PathBuf,
@@ -87,7 +91,12 @@ struct Args {
     pathfinder_threads: u8,
     #[arg(long, value_parser = clap::value_parser!(u16).range(0..600))]
     tick_offset_ms: Option<u16>,
-    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    #[arg(
+        long,
+        default_value_t = true,
+        action = ArgAction::Set,
+        help = "Enable strict content pack verification; use --verify false to continue with warnings",
+    )]
     verify: bool,
     #[arg(long, default_value_t = cfg!(debug_assertions), action = ArgAction::Set)]
     pack_cache: bool,
@@ -307,6 +316,7 @@ async fn main() -> Result<()> {
 
     let shutdown_status = Arc::new(RwLock::new(management::ShutdownStatus::default()));
     let (shutdown_tx, shutdown_rx) = mpsc::unbounded_channel::<management::ShutdownCommand>();
+    let (engine_ready_tx, engine_ready_rx) = oneshot::channel();
 
     let tick_status = shutdown_status.clone();
     ThreadBuilder::new()
@@ -326,9 +336,17 @@ async fn main() -> Result<()> {
                     shutdown_rx,
                     tick_status,
                     args.tick_offset_ms,
+                    engine_ready_tx,
                 ));
         })
         .context("couldn't start the engine thread")?;
+
+    // Do not expose a login listener until the world has consumed its DB
+    // and broker readiness messages and holds a valid persistence lease.
+    time::timeout(Duration::from_secs(30), engine_ready_rx)
+        .await
+        .context("timed out waiting for the game engine to accept logins")?
+        .context("game engine stopped before accepting logins")?;
 
     let real_ip_header = args.real_ip_header.clone().map(Arc::<str>::from);
     let site_origin = args.site_origin.clone().map(Arc::<str>::from);
@@ -391,9 +409,11 @@ async fn engine_tick(
     mut shutdown_rx: UnboundedReceiver<management::ShutdownCommand>,
     status: Arc<RwLock<management::ShutdownStatus>>,
     tick_offset_ms: Option<u16>,
+    ready: oneshot::Sender<()>,
 ) {
     let mut clock_ms: u64 = 600;
     let mut interval = tick_interval(clock_ms, tick_offset_ms);
+    let mut ready = Some(ready);
     loop {
         if clock_ms == 0 {
             tokio::task::yield_now().await;
@@ -434,6 +454,9 @@ async fn engine_tick(
                 while engine.db_rx.recv().await.is_some() {}
                 process::exit(0);
             }
+        }
+        if let Some(ready) = ready.take_if(|_| engine.accepts_logins()) {
+            let _ = ready.send(());
         }
         let snapshot = management::ShutdownStatus {
             pending: engine.is_pending_shutdown(),

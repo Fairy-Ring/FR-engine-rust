@@ -515,6 +515,12 @@ pub fn compile_scripts(source: &Path, pack: &Path) -> Result<ScriptProvider> {
     Ok(ScriptProvider::from_bytes(&dat, &idx))
 }
 
+/// Compiles the test sections against the same private symbol registries as the game.
+pub fn compile_test_scripts(scripts: &Path, pack: &Path) -> Result<ScriptProvider> {
+    let (dat, idx) = crate::pack::script::compile_tests(scripts, pack)?;
+    Ok(ScriptProvider::from_bytes(&dat, &idx))
+}
+
 #[cfg(since_647)]
 pub fn compile_lobby_scripts(source: &Path, pack: &Path) -> Result<ScriptProvider> {
     let (dat, idx) = compile_lobby(source, pack)?;

@@ -1982,7 +1982,7 @@ fn build_command_pointers() -> HashMap<String, PointerHolder> {
     ] {
         add(name, &[ActivePlayer], &[], &[], &[], &[], &[], false);
     }
-    // 647 compiles `queue*` and the other `*` queues as `queuevararg` and so on.
+    // These commands support both the primary and secondary player.
     for name in [
         "bas_readyanim",
         "bas_running",
@@ -1991,8 +1991,12 @@ fn build_command_pointers() -> HashMap<String, PointerHolder> {
         "bas_walk_f",
         "bas_walk_l",
         "bas_walk_r",
+        "if_openfull",
+        "if_setangle",
         "if_setevents",
+        "if_setrotation",
         "longqueuevararg",
+        "p_gettransmogrify",
         "queuevararg",
         "sound_vorbis",
         "strongqueuevararg",
@@ -2459,16 +2463,9 @@ fn build_command_pointers() -> HashMap<String, PointerHolder> {
         &[],
         false,
     );
-    add(
-        "npc_tele",
-        &[ActiveNpc],
-        &[],
-        &[],
-        &[ActiveNpc2],
-        &[],
-        &[],
-        false,
-    );
+    for name in ["npc_tele", "npc_telejump"] {
+        add(name, &[ActiveNpc], &[], &[], &[ActiveNpc2], &[], &[], false);
+    }
     add(
         "npc_type",
         &[ActiveNpc],

@@ -188,6 +188,11 @@ impl Engine {
         self.db_tx.is_some() && self.db_lease.is_none_or(|at| at.elapsed() > DB_FENCE)
     }
 
+    /// Whether persistence and the social broker are ready to admit a login.
+    pub fn accepts_logins(&self) -> bool {
+        self.db_ready && self.ether_ready && !self.lease_expired()
+    }
+
     /// Fences this world when its lease has run out: removes every player
     /// (saving them, which falls back to local files while the database is
     /// unreachable) before any other world could take them over, so no
@@ -723,7 +728,7 @@ impl Engine {
     /// **Calls:** `adopt_session`, `reject_pending_login`, `accept_login`.
     pub(crate) fn try_complete_login(&mut self, idx: usize) {
         let pending = &self.pending_logins[idx];
-        if !self.db_ready || !self.ether_ready || self.lease_expired() {
+        if !self.accepts_logins() {
             self.reject_pending_login(idx, LoginResponse::LoginServerOffline);
             return;
         }

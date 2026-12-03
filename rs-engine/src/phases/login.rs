@@ -81,7 +81,7 @@ impl Engine {
         while let Ok(mut request) = self.new_player_rx.try_recv() {
             let user37 = to_userhash(&request.username);
 
-            if !self.db_ready || !self.ether_ready || self.lease_expired() {
+            if !self.accepts_logins() {
                 request
                     .handle
                     .send(vec![LoginResponse::LoginServerOffline as u8]);

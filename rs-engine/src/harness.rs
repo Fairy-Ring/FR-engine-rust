@@ -12,6 +12,7 @@
 //! flushes back.
 
 use crate::active_player::{ActivePlayer, EnginePlayer};
+#[cfg(since_530)]
 use crate::clients::client_db::{profile_from_save, to_save};
 use crate::clients::client_game::create_io;
 use crate::core::{Engine, LoginAccount, LoginRequest, engine_mut};
@@ -19,82 +20,38 @@ use crate::db_types::LoginDevice;
 use crate::handlers::client_cheat::spawn_bots;
 #[cfg(since_647)]
 use crate::phases::controller::Controllers;
-use crate::region::{login_coord, place_returning};
+#[cfg(since_530)]
+use crate::region::login_coord;
+use crate::region::place_returning;
 use crate::save::{PlayerProfile, load_binary, save_binary};
 use rs_crypto::isaac::{Isaac, IsaacPair};
 use rs_entity::build::STAT_COUNT;
 use rs_entity::{EntityLifeTime, Obj, Player, StaffModLevel};
 use rs_grid::CoordGrid;
+#[cfg(since_530)]
 use rs_io::Packet;
-use rs_protocol::network::game::client::ClientProtEncode;
-use rs_protocol::network::game::client::apcoordt::ApCoordT;
-use rs_protocol::network::game::client::client_cheat::ClientCheat;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::if_button::IfButton;
-use rs_protocol::network::game::client::if_button1::IfButton1;
-use rs_protocol::network::game::client::if_button2::IfButton2;
-use rs_protocol::network::game::client::if_button3::IfButton3;
-use rs_protocol::network::game::client::if_button4::IfButton4;
-use rs_protocol::network::game::client::if_button5::IfButton5;
-use rs_protocol::network::game::client::if_button6::IfButton6;
-use rs_protocol::network::game::client::if_button7::IfButton7;
-use rs_protocol::network::game::client::if_button8::IfButton8;
-use rs_protocol::network::game::client::if_button9::IfButton9;
-use rs_protocol::network::game::client::if_button10::IfButton10;
-use rs_protocol::network::game::client::if_buttond::IfButtonD;
-use rs_protocol::network::game::client::if_buttont::IfButtonT;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::inv_buttond::InvButtonD;
-use rs_protocol::network::game::client::move_gameclick::MoveGameClick;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheld1::OpHeld1;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheld2::OpHeld2;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheld3::OpHeld3;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheld4::OpHeld4;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheld5::OpHeld5;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheldt::OpHeldT;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opheldu::OpHeldU;
-use rs_protocol::network::game::client::oploc1::OpLoc1;
-use rs_protocol::network::game::client::oploc2::OpLoc2;
-use rs_protocol::network::game::client::oploct::OpLocT;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::oplocu::OpLocU;
-use rs_protocol::network::game::client::opnpc1::OpNpc1;
-use rs_protocol::network::game::client::opnpc2::OpNpc2;
-use rs_protocol::network::game::client::opnpc3::OpNpc3;
-use rs_protocol::network::game::client::opnpc4::OpNpc4;
-use rs_protocol::network::game::client::opnpc5::OpNpc5;
-use rs_protocol::network::game::client::opnpct::OpNpcT;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opnpcu::OpNpcU;
-use rs_protocol::network::game::client::opobj3::OpObj3;
 #[cfg(all(since_530, before_647))]
 use rs_protocol::network::game::client::opobj6::OpObj6;
-use rs_protocol::network::game::client::opobjt::OpObjT;
+#[cfg(since_530)]
+use rs_protocol::network::game::client::{
+    ClientProtEncode, apcoordt::ApCoordT, client_cheat::ClientCheat, if_button1::IfButton1,
+    if_button2::IfButton2, if_button3::IfButton3, if_button4::IfButton4, if_button5::IfButton5,
+    if_button6::IfButton6, if_button7::IfButton7, if_button8::IfButton8, if_button9::IfButton9,
+    if_button10::IfButton10, if_buttond::IfButtonD, if_buttont::IfButtonT,
+    move_gameclick::MoveGameClick, oploc1::OpLoc1, oploc2::OpLoc2, oploct::OpLocT, opnpc1::OpNpc1,
+    opnpc2::OpNpc2, opnpc3::OpNpc3, opnpc4::OpNpc4, opnpc5::OpNpc5, opnpct::OpNpcT, opobj3::OpObj3,
+    opobjt::OpObjT, opplayer4::OpPlayer4, opplayer6::OpPlayer6, opplayer7::OpPlayer7,
+    opplayer8::OpPlayer8, opplayert::OpPlayerT, resume_p_countdialog::ResumePCountDialog,
+    resume_pause_button::ResumePauseButton, url_request::UrlRequest,
+};
 #[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opobju::OpObjU;
-use rs_protocol::network::game::client::opplayer4::OpPlayer4;
-use rs_protocol::network::game::client::opplayer6::OpPlayer6;
-use rs_protocol::network::game::client::opplayer7::OpPlayer7;
-use rs_protocol::network::game::client::opplayer8::OpPlayer8;
+use rs_protocol::network::game::client::{
+    if_button::IfButton, inv_buttond::InvButtonD, opheld1::OpHeld1, opheld2::OpHeld2,
+    opheld3::OpHeld3, opheld4::OpHeld4, opheld5::OpHeld5, opheldt::OpHeldT, opheldu::OpHeldU,
+    oplocu::OpLocU, opnpcu::OpNpcU, opobju::OpObjU, opplayeru::OpPlayerU, pack_coord,
+};
 #[cfg(since_647)]
-use rs_protocol::network::game::client::opplayer9::OpPlayer9;
-#[cfg(since_647)]
-use rs_protocol::network::game::client::opplayer10::OpPlayer10;
-use rs_protocol::network::game::client::opplayert::OpPlayerT;
-#[cfg(all(since_530, before_647))]
-use rs_protocol::network::game::client::opplayeru::OpPlayerU;
-#[cfg(before_647)]
-use rs_protocol::network::game::client::pack_coord;
-use rs_protocol::network::game::client::resume_p_countdialog::ResumePCountDialog;
-use rs_protocol::network::game::client::resume_pause_button::ResumePauseButton;
-use rs_protocol::network::game::client::url_request::UrlRequest;
+use rs_protocol::network::game::client::{opplayer9::OpPlayer9, opplayer10::OpPlayer10};
 use rs_protocol::network::game::client_prot::ClientProt;
 use rs_protocol::network::game::client_prot_frame::ClientProtFrame;
 use rs_protocol::network::game::server_prot::ServerProt;
@@ -120,6 +77,24 @@ use tokio::sync::mpsc::{Sender, UnboundedReceiver};
 /// of the engine's decode cipher, so it can mask opcodes the way a real
 /// client does.
 const SEED: [u32; 4] = [0; 4];
+
+/// Rev-377 Client-Java `Protocol.SERVERPROT_LENGTH`, without the sentinel.
+#[cfg(rev = "377")]
+const SERVER_PROT_SIZES: [i8; 256] = [
+    0, 0, 4, 6, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 6, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 6, 2, 0, 0, -2, 0, 0, 0, 0, 0, 6, 0, 0, 0,
+    -1, 0, 0, 0, 4, 0, 0, 0, -2, 0, 0, 0, 2, 23, 0, 9, 0, 0, 0, 3, 0, 0, 0, 0, 0, 2, 0, -2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 5, 0, 2, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 7, 0, 0, 0,
+    1, 3, 0, 4, 0, 0, 0, 0, 0, -2, -1, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
+    1, -1, 2, 2, 0, 0, 4, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 15, 3, -2, 0, 0, 8,
+    6, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 6, 4, 3, 0, 14, 0, 0, -2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0,
+    4, 2, 2, 0, 4, 0, 0, 0, -2, 0, 0, 0, 0, 0, -2, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0,
+    5, 0, 1, 1, 4, 0, 2,
+];
+
+#[cfg(rev = "377")]
+#[path = "harness/classic_packets.rs"]
+mod classic_packets;
 
 /// Rev-530 client (`rg.i`) lengths by opcode: -1 is var-byte, -2 is var-short.
 #[cfg(all(since_530, before_647))]
@@ -157,8 +132,7 @@ const SERVER_PROT_SIZES: [i8; 163] = [
 ];
 
 thread_local! {
-    /// Sessions `setup_player` opened, kept open until the next reset. A
-    /// dropped session would read to the engine as a disconnect.
+    /// Sessions `setup_player` opened, kept open until the next reset.
     static SESSIONS: RefCell<Vec<HarnessClient>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -167,7 +141,7 @@ pub struct HarnessClient {
     pub pid: u16,
     packet_tx: Sender<(Instant, Vec<u8>)>,
     bytes_rx: UnboundedReceiver<Vec<u8>>,
-    _disconnect_tx: Sender<()>,
+    disconnect_tx: Sender<()>,
     /// Mirrors the engine's `isaac_decode`, so opcodes arrive masked as a
     /// client masks them.
     isaac: Isaac,
@@ -176,6 +150,11 @@ pub struct HarnessClient {
 }
 
 impl HarnessClient {
+    /// Closes the session and sends the same disconnect signal as a socket.
+    pub fn disconnect(self) {
+        self.disconnect_tx.try_send(()).expect("harness disconnect");
+    }
+
     /// Queues one client packet: the opcode masked with ISAAC, then the
     /// frame's size header if it has one, then the payload.
     ///
@@ -220,7 +199,7 @@ impl HarnessClient {
             while pos < chunk.len() {
                 let b0 = chunk[pos].wrapping_sub(self.out_isaac.take_next_value() as u8);
                 pos += 1;
-                #[cfg(all(since_530, before_647))]
+                #[cfg(before_647)]
                 let opcode = b0 as u16;
                 #[cfg(since_647)]
                 let opcode = if b0 < 128 {
@@ -267,7 +246,7 @@ impl HarnessClient {
             .iter()
             .filter(|(op, _)| *op == opcode)
             .map(|(_, p)| {
-                #[cfg(all(since_530, before_647))]
+                #[cfg(before_647)]
                 let (kind, pos) = (0, 0);
                 #[cfg(since_647)]
                 let (kind, pos) = {
@@ -299,7 +278,7 @@ impl HarnessClient {
                 let end = pos
                     + p[pos..]
                         .iter()
-                        .position(|&b| b == 0)
+                        .position(|&b| b == rs_ver::STRING_TERMINATOR)
                         .unwrap_or(p.len() - pos);
                 (kind, String::from_utf8_lossy(&p[pos..end]).into_owned())
             })
@@ -331,6 +310,7 @@ const IF1_BACKPACK: i32 = 149 << 16;
 /// Client messages as each rev's client writes them. The tests name what the
 /// player did; the rev's own fields (647's `ctrl`, the held obj of a targeted
 /// op) are filled in the way an ordinary click fills them.
+#[cfg(since_530)]
 impl HarnessClient {
     /// Sends `msg` the way the client writes it.
     pub fn send_msg<M: ClientProtEncode>(&mut self, msg: &M) {
@@ -833,6 +813,7 @@ impl Engine {
             device: LoginDevice::default(),
             // Fixed, the client's default: content opens `toplevel` (548) for
             // window mode 1 and the resizable root for anything else.
+            #[cfg(since_530)]
             display_mode: 1,
             #[cfg(since_647)]
             client_session: 0,
@@ -850,6 +831,7 @@ impl Engine {
                     member: true,
                     #[cfg(since_647)]
                     jcoins: 0,
+                    #[cfg(since_530)]
                     last_login_ip: None,
                     chat_filters: None,
                 },
@@ -869,12 +851,15 @@ impl Engine {
             assert_eq!(reply[2], 0);
             assert_eq!(reply.len(), 2 + reply[1] as usize);
         }
+        #[cfg(rev = "377")]
+        assert_eq!(reply, [2, 0, 1]);
+        #[cfg(since_530)]
         assert_eq!(u16::from_be_bytes([reply[8], reply[9]]), pid);
         Some(HarnessClient {
             pid,
             packet_tx: io.packet_tx,
             bytes_rx: io.bytes_rx,
-            _disconnect_tx: io.disconnect_tx,
+            disconnect_tx: io.disconnect_tx,
             isaac: Isaac::new(&SEED),
             out_isaac: Isaac::new(&SEED),
         })
@@ -930,6 +915,7 @@ impl Engine {
     }
 
     /// Closes whatever is mounted on `parent`, as `if_closesub` does.
+    #[cfg(since_530)]
     pub fn harness_close_sub(&mut self, pid: u16, parent: i32) {
         self.with_harness_player(pid, |active| active.if_close_sub(parent));
     }
@@ -1078,6 +1064,7 @@ impl Engine {
 
     /// What player `pid` would save now, read back from its `player_saves`
     /// row: the tile, the exit, and where a login puts that save.
+    #[cfg(since_530)]
     pub fn harness_saved_coord(
         &self,
         pid: u16,
@@ -1089,11 +1076,29 @@ impl Engine {
 
     /// Player `pid`'s saved exit, read back from its `player_saves` row and
     /// from its `.sav` file.
+    #[cfg(since_530)]
     pub fn harness_saved_exits(&self, pid: u16) -> Option<(Option<CoordGrid>, Option<CoordGrid>)> {
         let profile = self.profile_of(self.get_player(pid)?);
         let row = profile_from_save(to_save(&profile)).exit;
-        let file = load_binary(&save_binary(&profile, self.cache)).ok()?.exit;
+        let file = load_binary(&save_binary(&profile, &self.cache)).ok()?.exit;
         Some((row, file))
+    }
+
+    /// Serializes the player's current profile with the game's binary save codec.
+    pub fn harness_save_binary(&self, pid: u16) -> Option<Vec<u8>> {
+        let active = self.get_player(pid)?;
+        Some(save_binary(&self.profile_of(active), &self.cache))
+    }
+
+    /// Logs the player back in from a binary save, using normal login placement.
+    pub fn harness_login_binary(
+        &mut self,
+        username: &str,
+        bytes: &[u8],
+    ) -> Result<HarnessClient, &'static str> {
+        let profile = load_binary(bytes)?;
+        self.harness_login_with(username, Some(profile))
+            .ok_or("no free player slot")
     }
 }
 
@@ -1185,7 +1190,7 @@ fn test_op(s: &mut ScriptState) -> Result<(), ScriptError> {
         .active_player
         .ok_or_else(|| ScriptError::Runtime("test_op: no active player".into()))?;
     let engine = engine_mut();
-    let cache = engine.cache;
+    let cache = &engine.cache;
     let grid = CoordGrid::from(coord);
 
     let (target, category) = match subject_of(trigger) {

@@ -1,23 +1,23 @@
 //! `rs-test` -- run the revision's `#testscript` labels headlessly.
 //!
 //! ```text
-//! REV=647 cargo run -p rs-test -- [--filter <substring>]
+//! REV=377 cargo run -p rs-test -- [--filter <substring>]
 //! ```
 //!
 //! Run from the workspace root. Exits non-zero if any test fails.
 
 use std::process;
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 use std::thread::Builder;
 
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 use clap::Parser;
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 use rs_test::runner;
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 use tracing_subscriber::EnvFilter;
 
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 fn main() {
     #[derive(Parser)]
     #[command(
@@ -66,8 +66,11 @@ fn main() {
     }
 }
 
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 fn main() {
-    eprintln!("rs-test runs rev-530+ content only (REV={})", env!("REV"));
+    eprintln!(
+        "rs-test supports rev 377 and rev 530+ (REV={})",
+        env!("REV")
+    );
     process::exit(2);
 }

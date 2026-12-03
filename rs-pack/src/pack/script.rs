@@ -128,16 +128,8 @@ fn compile_with(
     let ids = lock(id_maps).entry(project).or_default().clone();
     let mut ids = lock(&ids);
     let registry = ScriptRegistry(Mutex::new(ids.clone()));
-    #[cfg(rev = "377")]
-    let private = PrivatePack::copy_selected(pack, |name| {
-        !matches!(name.file_stem().and_then(|stem| stem.to_str()), Some(kind) if
-            kind == "command" || kind == "varpbit" || GENERATED_377.contains(&kind))
-    })?;
-    #[cfg(not(rev = "377"))]
-    let private = PrivatePack::copy(pack)?;
     let scripts = source.join("scripts");
-    #[cfg(rev = "377")]
-    stage_377_symbols(&scripts, pack, private.path())?;
+    let private = compiler_pack(&scripts, pack)?;
     let stage = Stage::new(
         name,
         vec![("pack".to_owned(), dir_key(private.path(), skip))],
@@ -161,6 +153,27 @@ fn compile_with(
     stage.finish(Vec::new());
     debug!("Compiled {name} in {:.2}s", start.elapsed().as_secs_f64());
     Ok((compiled.dat, compiled.idx))
+}
+
+#[cfg(rev = "377")]
+fn compiler_pack(scripts: &Path, pack: &Path) -> Result<PrivatePack> {
+    let private = PrivatePack::copy_selected(pack, |name| {
+        !matches!(name.file_stem().and_then(|stem| stem.to_str()), Some(kind) if
+            kind == "command" || kind == "varpbit" || GENERATED_377.contains(&kind))
+    })?;
+    stage_377_symbols(scripts, pack, private.path())?;
+    Ok(private)
+}
+
+#[cfg(not(rev = "377"))]
+fn compiler_pack(_: &Path, pack: &Path) -> Result<PrivatePack> {
+    PrivatePack::copy(pack)
+}
+
+pub(crate) fn compile_tests(scripts: &Path, pack: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
+    let private = compiler_pack(scripts, pack)?;
+    runec::compile_memory_with_tests(scripts, Some(private.path()), false, true)
+        .map_err(|err| anyhow::anyhow!("{err}"))
 }
 
 #[cfg(rev = "377")]

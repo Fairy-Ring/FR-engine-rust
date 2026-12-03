@@ -6,14 +6,13 @@
 //! socket is missing -- players log in through the harness instead -- so a
 //! passing test exercises the same script, VM and engine code a client would.
 //!
-//! From rev 530: the test commands are declared by the content's
-//! `engine.rs2`, and the harness is built on the 530, 647 and 742 login paths.
+//! The runner supports the 377 login path as well as 530 and later.
 
 #[cfg(since_530)]
 pub mod life;
 #[cfg(since_530)]
 pub mod names;
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 pub mod runner;
 #[cfg(since_530)]
 pub mod server;

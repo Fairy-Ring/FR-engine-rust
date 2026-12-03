@@ -1,12 +1,16 @@
 //! Loads one engine for the whole run and drives each test label through it.
 
 use rs_engine::{Engine, TickStats};
-use rs_pack::cache::CacheStore;
-use rs_pack::cache::script::ScriptProvider;
+#[cfg(since_530)]
+use rs_pack::cache::map::XteaKeyStore;
+use rs_pack::cache::{CacheStore, script::ScriptProvider};
+#[cfg(since_530)]
+use rs_pack::startup::InterfaceLayout;
 use rs_vm::ops::test::{self, AssertionResult};
 use rs_vm::state::ScriptState;
 use rsmod::rsmod::collision::collision_strategy::CollisionType;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
@@ -24,7 +28,7 @@ pub struct TestResult {
     pub error: Option<String>,
 }
 
-/// The revision's content directory, e.g. `content/647`.
+/// The workspace's sibling content checkout.
 pub fn content_dir() -> PathBuf {
     PathBuf::from(rs_pack::CONTENT_DIR)
 }
@@ -35,55 +39,106 @@ pub fn content_dir() -> PathBuf {
 ///
 /// Paths are relative to the workspace root, as they are for the server.
 pub fn load_engine() -> anyhow::Result<Engine> {
-    load_engine_inner(cfg!(debug_assertions), true)
+    load_engine_inner(cfg!(debug_assertions), true, public_test_enabled()?)
 }
 
 pub fn load_engine_cached() -> anyhow::Result<Engine> {
-    load_engine_inner(true, false)
+    load_engine_inner(true, false, public_test_enabled()?)
 }
 
-fn load_engine_inner(pack_cache: bool, compile_tests: bool) -> anyhow::Result<Engine> {
+fn public_test_enabled() -> anyhow::Result<bool> {
+    match std::env::var("NODE_PUBLIC_TEST") {
+        Ok(value) => Ok(value.parse()?),
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn load_engine_inner(
+    pack_cache: bool,
+    compile_tests: bool,
+    public_test: bool,
+) -> anyhow::Result<Engine> {
+    Ok(start_engine(
+        pack_world(pack_cache, compile_tests)?,
+        public_test,
+    ))
+}
+
+#[derive(Clone)]
+struct PackedWorld {
+    cache: Arc<CacheStore>,
+    scripts: ScriptProvider,
+    #[cfg(since_530)]
+    layout: InterfaceLayout,
+}
+
+fn pack_world(pack_cache: bool, compile_tests: bool) -> anyhow::Result<PackedWorld> {
     let content = content_dir();
     let pack = PathBuf::from(rs_pack::PACK_DIR);
+    let cache_dir = std::env::var_os("RS_TEST_PACK_CACHE_DIR").map(PathBuf::from);
+    let cache_dir = cache_dir.as_deref().or_else(|| {
+        cfg!(since_530)
+            .then(|| pack_cache.then_some(Path::new(rs_pack::PACK_CACHE_DIR)))
+            .flatten()
+    });
 
+    // FR-content intentionally has custom varps and wordenc. Their assets
+    // do not match the historical CRCs, so use the lenient pack path.
+    #[cfg(rev = "377")]
+    let (store, scripts) = rs_pack::pack_all(&content, &pack, cache_dir, false, true)?;
+
+    #[cfg(since_530)]
     let rs_pack::startup::PackResult {
         store,
         layout,
         scripts,
         ..
-    } = rs_pack::pack_all(
-        &content,
-        &pack,
-        pack_cache.then_some(Path::new(rs_pack::PACK_CACHE_DIR)),
-        false,
-        true,
-    )?;
+    } = rs_pack::pack_all(&content, &pack, cache_dir, false, true)?;
 
-    rs_pack::cache::map::XteaKeyStore::load(&content.join("keys.json"))?.install_global();
-    let cache_ptr = Box::into_raw(store);
-    // The engine and every script borrow the cache for the process lifetime,
-    // exactly as the server's does.
-    let cache: &'static CacheStore = unsafe { &*cache_ptr };
+    #[cfg(since_530)]
+    XteaKeyStore::load(&content.join("keys.json"))?.install_global();
+    let cache = Arc::from(store);
 
-    let scripts = if compile_tests {
-        let (dat, idx) =
-            runec::compile_memory_with_tests(&content.join("scripts"), Some(&pack), false, true)
-                .map_err(|e| anyhow::anyhow!("compile with tests: {e}"))?;
-        let scripts = ScriptProvider::from_bytes(&dat, &idx);
+    let scripts_dir = content.join("scripts");
+    let scripts = if compile_tests && !discover_labels(&scripts_dir, None).is_empty() {
+        let scripts = rs_pack::compile_test_scripts(&scripts_dir, &pack)?;
         info!("compiled {} scripts with tests", scripts.count());
         scripts
     } else {
         scripts
     };
+    Ok(PackedWorld {
+        cache,
+        scripts,
+        #[cfg(since_530)]
+        layout,
+    })
+}
 
+fn start_engine(world: PackedWorld, public_test: bool) -> Engine {
     let (_login_tx, login_rx) = mpsc::unbounded_channel();
     let (stats_tx, _stats_rx) = watch::channel(TickStats::default());
     let (reload_tx, _reload_rx) = mpsc::unbounded_channel();
     let (_ether_tx, ether_rx) = mpsc::unbounded_channel();
     let (_db_tx, db_rx) = mpsc::unbounded_channel();
     let (mut engine, _clock) = Engine::new(
-        true, 1, false, false, login_rx, scripts, cache, cache_ptr, layout, stats_tx, reload_tx,
-        10, None, ether_rx, None, db_rx,
+        true,
+        1,
+        false,
+        public_test,
+        login_rx,
+        world.scripts,
+        world.cache,
+        #[cfg(since_530)]
+        world.layout,
+        stats_tx,
+        reload_tx,
+        10,
+        None,
+        ether_rx,
+        None,
+        db_rx,
     );
     engine.harness_enable_tests();
     // RS_TEST_SEED starts the engine's random elsewhere, to check a test leans on no one roll.
@@ -93,7 +148,7 @@ fn load_engine_inner(pack_cache: bool, compile_tests: bool) -> anyhow::Result<En
     {
         engine.random = rs_util::random::JavaRandom::new(seed);
     }
-    Ok(engine)
+    engine
 }
 
 /// Loads an engine from the workspace's content and runs `f` on it.
@@ -102,8 +157,42 @@ fn load_engine_inner(pack_cache: bool, compile_tests: bool) -> anyhow::Result<En
 /// the content, pack and cache paths are relative to it, and `f` runs on a
 /// thread with room for the engine's map and player arrays.
 pub fn on_loaded_engine<R: Send + 'static>(f: impl FnOnce(&mut Engine) -> R + Send + 'static) -> R {
-    std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .expect("workspace root");
+    on_loaded_engine_inner(None, f)
+}
+
+/// Boots an isolated world with an explicit public-test setting.
+pub fn on_fresh_engine<R: Send + 'static>(
+    public_test: bool,
+    f: impl FnOnce(&mut Engine) -> R + Send + 'static,
+) -> R {
+    on_loaded_engine_inner(Some(public_test), f)
+}
+
+fn start_test_world(public_test: Option<bool>) -> Engine {
+    let public_test =
+        public_test.unwrap_or_else(|| public_test_enabled().expect("NODE_PUBLIC_TEST"));
+    #[cfg(rev = "377")]
+    {
+        // All cases in the binary use the same immutable pack; world state
+        // (including collision, NPCs and queues) is built afresh per case.
+        static PACKED: std::sync::LazyLock<PackedWorld> = std::sync::LazyLock::new(|| {
+            pack_world(cfg!(debug_assertions), true).expect("pack test world")
+        });
+        start_engine(PACKED.clone(), public_test)
+    }
+    #[cfg(since_530)]
+    load_engine_inner(cfg!(debug_assertions), true, public_test).expect("load engine")
+}
+
+fn on_loaded_engine_inner<R: Send + 'static>(
+    public_test: Option<bool>,
+    f: impl FnOnce(&mut Engine) -> R + Send + 'static,
+) -> R {
+    static WORKSPACE: std::sync::Once = std::sync::Once::new();
+    WORKSPACE.call_once(|| {
+        std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .expect("workspace root");
+    });
     // rs-pathfinder's collision map and pathfinder are process statics whose
     // first mutable touch is unsynchronized (once_cell `Lazy::force_mut`): two
     // tests loading engines at once raced it, and the loser panicked "Lazy
@@ -137,13 +226,10 @@ pub fn on_loaded_engine<R: Send + 'static>(f: impl FnOnce(&mut Engine) -> R + Se
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let shared = std::env::var("RS_TEST_SHARED_ENGINE").is_ok_and(|v| !v.is_empty() && v != "0");
-    if !shared {
+    if !shared || public_test.is_some() {
         return std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                let mut engine = load_engine().expect("load engine");
-                f(&mut engine)
-            })
+            .spawn(move || f(&mut start_test_world(public_test)))
             .expect("spawn engine thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -163,11 +249,11 @@ pub fn on_loaded_engine<R: Send + 'static>(f: impl FnOnce(&mut Engine) -> R + Se
         let reset =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.harness_reset()));
         if reset.is_err() {
-            *engine = load_engine().expect("load engine");
+            *engine = start_test_world(None);
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(engine)));
         if result.is_err() {
-            *engine = load_engine().expect("load engine");
+            *engine = start_test_world(None);
         }
         let _ = done_tx.send(result);
     });
@@ -207,7 +293,7 @@ fn shared_engine() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<EngineJo
             .name("shared-engine".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                let mut engine = load_engine().expect("load engine");
+                let mut engine = start_test_world(None);
                 for job in rx {
                     job(&mut engine);
                 }

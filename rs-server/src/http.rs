@@ -136,8 +136,11 @@ async fn handle_connection(
         return;
     }
 
-    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
-    drop(buf);
+    let head_len = buf[..n]
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map_or(n, |position| position + 4);
+    let raw = String::from_utf8_lossy(&buf[..head_len]).into_owned();
     let addr = client_addr(&raw, real_ip_header.as_deref(), peer);
     let Some(_permit) = http_guard.try_acquire(addr.ip()) else {
         debug!("HTTP {addr} connection limit reached");
@@ -145,6 +148,7 @@ async fn handle_connection(
     };
 
     if raw.to_ascii_lowercase().contains("upgrade: websocket") {
+        drop(buf);
         let upgrade = accept_hdr_async_with_config(
             stream,
             |req: &Request, mut res: Response| {
@@ -175,6 +179,18 @@ async fn handle_connection(
         return;
     }
 
+    match timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut buf[..head_len])).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            debug!("HTTP head read error: {e}");
+            return;
+        }
+        Err(_) => {
+            debug!("HTTP head read timed out for {addr}");
+            return;
+        }
+    }
+    drop(buf);
     let mut request = raw;
     loop {
         let first_line = request.lines().next().unwrap_or("");
@@ -342,18 +358,13 @@ pub(crate) fn read_cache(path: &str, cache: &CacheStore) -> Option<Body> {
     if path.starts_with("/crc") {
         return Some(Body::Shared(Arc::clone(&cache.crctable_bytes)));
     }
-    if path.starts_with("/versionlist") {
-        return cache
-            .jags
-            .get("versionlist")
-            .map(|arc| Body::Shared(Arc::clone(arc)));
-    }
     let key = match path {
         p if p.starts_with("/title") => "title",
         p if p.starts_with("/config") => "config",
         p if p.starts_with("/interface") => "interface",
         p if p.starts_with("/media") => "media",
         p if p.starts_with("/models") => "models",
+        p if p.starts_with("/versionlist") => "versionlist",
         p if p.starts_with("/textures") => "textures",
         p if p.starts_with("/wordenc") => "wordenc",
         p if p.starts_with("/sounds") => "sounds",
@@ -431,15 +442,10 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 }
 
 async fn peek_head(stream: &TcpStream, buf: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
     loop {
-        let n = stream.peek(&mut buf[filled..]).await?;
-        if n == 0 {
-            return Ok(filled);
-        }
-        filled += n;
-        if head_ends(&buf[..filled]) || filled == buf.len() {
-            return Ok(filled);
+        let n = stream.peek(buf).await?;
+        if n == 0 || head_ends(&buf[..n]) || n == buf.len() {
+            return Ok(n);
         }
         sleep(PEEK_RETRY).await;
     }

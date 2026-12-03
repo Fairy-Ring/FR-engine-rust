@@ -52,6 +52,6 @@ pub mod server;
 pub mod string;
 pub mod r#struct;
 /// `#testscript` commands, registered only by the headless runner.
-#[cfg(since_530)]
+#[cfg(any(rev = "377", since_530))]
 pub mod test;
 pub mod vars;

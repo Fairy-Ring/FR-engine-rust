@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct ScriptProvider {
     pub names: FxHashMap<Box<str>, i32>,
     pub scripts: Box<[Option<Arc<Script>>]>,
