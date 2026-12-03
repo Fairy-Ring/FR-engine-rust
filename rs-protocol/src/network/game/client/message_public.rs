@@ -25,8 +25,8 @@ pub struct MessagePublic {
 #[cfg(before_530)]
 impl ClientProtMessage for MessagePublic {
     fn decode(buf: &mut Packet, len: usize) -> Self {
-        let colour = buf.g1();
-        let effect = buf.g1();
+        let colour = buf.g1_alt2();
+        let effect = buf.g1_alt1();
         let mut bytes = vec![0; len - buf.pos];
         buf.gdata(&mut bytes, 0, len - buf.pos);
         MessagePublic {

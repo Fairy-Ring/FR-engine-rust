@@ -14,8 +14,8 @@ pub struct VarpLarge {
 #[cfg(before_530)]
 impl ServerProtMessage for VarpLarge {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.id);
-        buf.p4(self.val);
+        buf.p4_alt3(self.val);
+        buf.p2_alt1(self.id);
     }
 
     fn sizeof(&self) -> usize {

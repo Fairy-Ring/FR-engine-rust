@@ -12,7 +12,7 @@ pub struct TutOpen {
 
 impl ServerProtMessage for TutOpen {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
+        buf.p2_alt1(self.com);
     }
 
     fn sizeof(&self) -> usize {

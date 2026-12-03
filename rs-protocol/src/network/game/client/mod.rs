@@ -48,12 +48,14 @@ pub mod detect_modified_client;
 pub mod event_applet_focus;
 #[cfg(any(rev = "225", since_254))]
 pub mod event_camera_position;
+pub mod event_has_window;
 #[cfg(since_647)]
 pub mod event_keyboard;
 #[cfg(since_254)]
 pub mod event_mouse_click;
 #[cfg(since_254)]
 pub mod event_mouse_move;
+pub mod event_synth_error;
 #[cfg(before_274)]
 pub mod event_tracking;
 #[cfg(since_530)]
@@ -171,7 +173,7 @@ pub mod resume_p_clanforumqfcdialog;
 pub mod resume_p_countdialog;
 #[cfg(since_647)]
 pub mod resume_p_hsldialog;
-#[cfg(since_530)]
+#[cfg(before_647)]
 pub mod resume_p_namedialog;
 #[cfg(since_530)]
 pub mod resume_p_objdialog;

@@ -17,9 +17,9 @@ pub struct ObjAdd {
 #[cfg(before_530)]
 impl ServerProtMessage for ObjAdd {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.coord);
         buf.p2(self.id.g2());
-        buf.p2(self.count);
+        buf.p1_alt2(self.coord);
+        buf.p2_alt2(self.count);
     }
 
     fn sizeof(&self) -> usize {

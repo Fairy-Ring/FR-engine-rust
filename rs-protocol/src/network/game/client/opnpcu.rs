@@ -26,11 +26,15 @@ pub struct OpNpcU {
 #[cfg(before_530)]
 impl ClientProtMessage for OpNpcU {
     fn decode(buf: &mut Packet, _: usize) -> Self {
+        let nid = buf.g2();
+        let obj = TypeId::from_g2(buf.g2_alt1());
+        let com = buf.g2_alt3();
+        let slot = buf.g2();
         OpNpcU {
-            nid: buf.g2(),
-            obj: TypeId::from_g2(buf.g2()),
-            slot: buf.g2(),
-            com: buf.g2(),
+            nid,
+            obj,
+            slot,
+            com,
         }
     }
 }

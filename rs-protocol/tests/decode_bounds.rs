@@ -65,7 +65,7 @@ macro_rules! check {
 fn decode_stays_in_bounds() {
     let mut seen = BTreeSet::new();
 
-    #[cfg(all(since_254, before_530))]
+    #[cfg(all(since_254, before_530, not(rev = "377")))]
     check!(seen, AnticheatCycleLogic7);
     #[cfg(since_254)]
     check!(seen, EventAppletFocus);
@@ -75,6 +75,10 @@ fn decode_stays_in_bounds() {
     check!(seen, EventMouseClick);
     #[cfg(since_254)]
     check!(seen, EventMouseMove);
+    #[cfg(rev = "377")]
+    check!(seen, EventHasWindow);
+    #[cfg(rev = "377")]
+    check!(seen, EventSynthError);
     #[cfg(before_274)]
     check!(seen, EventTracking);
     #[cfg(since_254)]
@@ -158,13 +162,19 @@ fn decode_stays_in_bounds() {
         AnticheatOpLogic3,
         AnticheatOpLogic4,
         AnticheatOpLogic5,
+        IdkSaveDesign,
+        TutClickSide,
+    );
+    #[cfg(all(before_530, not(rev = "377")))]
+    check!(
+        seen,
         AnticheatOpLogic6,
         AnticheatOpLogic7,
         AnticheatOpLogic8,
         AnticheatOpLogic9,
-        IdkSaveDesign,
-        TutClickSide,
     );
+    #[cfg(rev = "377")]
+    check!(seen, ResumePNameDialog);
     #[cfg(since_530)]
     check!(
         seen,

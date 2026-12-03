@@ -1,15 +1,25 @@
 use crate::active_player::ActivePlayer;
-use crate::core::{engine, engine_mut};
+#[cfg(since_530)]
+use crate::core::engine;
+#[cfg(since_530)]
+use crate::core::engine_mut;
 use crate::handlers::ClientGameHandler;
+#[cfg(since_530)]
 use rs_pack::types::DummyItem;
+#[cfg(before_647)]
+use rs_protocol::network::game::client_prot::ResumePNameDialog;
+#[cfg(since_530)]
+use rs_protocol::network::game::client_prot::ResumePObjDialog;
 #[cfg(since_647)]
 use rs_protocol::network::game::client_prot::{ResumePClanforumqfcDialog, ResumePHslDialog};
-use rs_protocol::network::game::client_prot::{ResumePNameDialog, ResumePObjDialog};
 #[cfg(all(since_530, before_647))]
 use rs_util::base37::{is_valid_userhash, to_raw_username, to_screen_name};
 use rs_vm::ScriptError;
+#[cfg(since_530)]
 use rs_vm::engine::ScriptEngine;
+#[cfg(since_530)]
 use rs_vm::state::{ExecutionState, ScriptState};
+#[cfg(since_530)]
 use rs_vm::subject::ScriptSubject;
 
 /// Handles the `ResumePNameDialog` client protocol message.
@@ -29,6 +39,15 @@ impl ClientGameHandler for ResumePNameDialog {
         resume(active, ExecutionState::NameDialog, |state| {
             state.last_string = Some(name);
         })
+    }
+}
+
+/// The 377 name dialog packet is accepted; the engine has no name-dialog
+/// script state to resume.
+#[cfg(rev = "377")]
+impl ClientGameHandler for ResumePNameDialog {
+    fn handle(self, _: &mut ActivePlayer) -> Result<(), ScriptError> {
+        Ok(())
     }
 }
 
@@ -53,6 +72,7 @@ impl ClientGameHandler for ResumePNameDialog {
 /// The obj picked in the stockmarket search becomes `last_int` for the script
 /// waiting in `p_objdialog`. The search (`oc_find` with stockmarket only)
 /// lists no cert, lent, bought or dummy obj.
+#[cfg(since_530)]
 impl ClientGameHandler for ResumePObjDialog {
     fn handle(self, active: &mut ActivePlayer) -> Result<(), ScriptError> {
         let listed = engine().objs().get_by_id(self.id).is_some_and(|obj| {
@@ -113,6 +133,7 @@ impl ClientGameHandler for ResumePClanforumqfcDialog {
 
 /// Resumes the player's script waiting in `dialog`, after `answer` writes the
 /// client's reply into it.
+#[cfg(since_530)]
 fn resume(
     active: &mut ActivePlayer,
     dialog: ExecutionState,

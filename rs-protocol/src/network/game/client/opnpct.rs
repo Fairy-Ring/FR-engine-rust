@@ -22,10 +22,9 @@ pub struct OpNpcT {
 #[cfg(before_530)]
 impl ClientProtMessage for OpNpcT {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpNpcT {
-            nid: buf.g2(),
-            com: buf.g2(),
-        }
+        let com = buf.g2_alt2();
+        let nid = buf.g2_alt1();
+        OpNpcT { nid, com }
     }
 }
 

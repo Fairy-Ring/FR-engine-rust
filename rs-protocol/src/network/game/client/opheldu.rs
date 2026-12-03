@@ -31,13 +31,19 @@ pub struct OpHeldU {
 #[cfg(before_530)]
 impl ClientProtMessage for OpHeldU {
     fn decode(buf: &mut Packet, _: usize) -> Self {
+        let obj = TypeId::from_g2(buf.g2());
+        let slot2 = buf.g2_alt1();
+        let obj2 = TypeId::from_g2(buf.g2_alt1());
+        let com2 = buf.g2_alt3();
+        let slot = buf.g2_alt2();
+        let com = buf.g2_alt2();
         OpHeldU {
-            obj: TypeId::from_g2(buf.g2()),
-            slot: buf.g2(),
-            com: buf.g2(),
-            obj2: TypeId::from_g2(buf.g2()),
-            slot2: buf.g2(),
-            com2: buf.g2(),
+            obj,
+            slot,
+            com,
+            obj2,
+            slot2,
+            com2,
         }
     }
 }

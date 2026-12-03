@@ -47,7 +47,7 @@ use rs_protocol::network::game::client_prot::AnticheatCycleLogic4;
 use rs_protocol::network::game::client_prot::AnticheatCycleLogic5;
 #[cfg(before_530)]
 use rs_protocol::network::game::client_prot::AnticheatCycleLogic6;
-#[cfg(all(since_254, before_530))]
+#[cfg(all(since_254, before_530, not(rev = "377")))]
 use rs_protocol::network::game::client_prot::AnticheatCycleLogic7;
 #[cfg(before_530)]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic1;
@@ -59,13 +59,13 @@ use rs_protocol::network::game::client_prot::AnticheatOpLogic3;
 use rs_protocol::network::game::client_prot::AnticheatOpLogic4;
 #[cfg(before_530)]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic5;
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic6;
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic7;
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic8;
-#[cfg(before_530)]
+#[cfg(all(before_530, not(rev = "377")))]
 use rs_protocol::network::game::client_prot::AnticheatOpLogic9;
 use rs_protocol::network::game::client_prot::ChatSetMode;
 use rs_protocol::network::game::client_prot::ClientCheat;
@@ -168,6 +168,8 @@ use rs_protocol::network::game::client_prot::OpPlayerU;
 #[cfg(rev = "225")]
 use rs_protocol::network::game::client_prot::RebuildGetMaps;
 use rs_protocol::network::game::client_prot::ResumePCountDialog;
+#[cfg(before_647)]
+use rs_protocol::network::game::client_prot::ResumePNameDialog;
 #[cfg(since_530)]
 use rs_protocol::network::game::client_prot::ResumePStringDialog;
 use rs_protocol::network::game::client_prot::ResumePauseButton;
@@ -184,8 +186,8 @@ use rs_protocol::network::game::client_prot::WorldLatency;
 use rs_protocol::network::game::client_prot::{
     ApCoordT, ClanJoinchatLeavechat, ClanKickUser, ClientDetailoptionsStatus, DetectModifiedClient,
     FaceSquare, FriendSetRank, MessageQuickchatPrivate, MessageQuickchatPublic, OpPlayer6,
-    OpPlayer7, OpPlayer8, ReflectionCheckReply, ResumePNameDialog, ResumePObjDialog,
-    SoundSongPreloaded, TransmitvarVerifyId, UrlRequest,
+    OpPlayer7, OpPlayer8, ReflectionCheckReply, ResumePObjDialog, SoundSongPreloaded,
+    TransmitvarVerifyId, UrlRequest,
 };
 #[cfg(since_647)]
 use rs_protocol::network::game::client_prot::{
@@ -243,6 +245,8 @@ use rs_protocol::network::game::server::if_movesub::IfMovesub;
 #[cfg(before_530)]
 use rs_protocol::network::game::server::if_openchat::IfOpenChat;
 #[cfg(before_530)]
+use rs_protocol::network::game::server::if_openfull::IfOpenFull;
+#[cfg(before_530)]
 use rs_protocol::network::game::server::if_openmain::IfOpenMain;
 #[cfg(before_530)]
 use rs_protocol::network::game::server::if_openmain_side::IfOpenMainSide;
@@ -254,6 +258,8 @@ use rs_protocol::network::game::server::if_openside::IfOpenSide;
 use rs_protocol::network::game::server::if_opensub::IfOpensub;
 #[cfg(since_530)]
 use rs_protocol::network::game::server::if_opentop::IfOpentop;
+#[cfg(before_530)]
+use rs_protocol::network::game::server::if_setangle::IfSetAngle;
 use rs_protocol::network::game::server::if_setanim::IfSetAnim;
 use rs_protocol::network::game::server::if_setcolour::IfSetColour;
 #[cfg(since_530)]
@@ -268,6 +274,8 @@ use rs_protocol::network::game::server::if_setplayerhead::IfSetPlayerHead;
 use rs_protocol::network::game::server::if_setposition::IfSetPosition;
 #[cfg(before_244)]
 use rs_protocol::network::game::server::if_setrecol::IfSetRecol;
+#[cfg(before_530)]
+use rs_protocol::network::game::server::if_setrotation::IfSetRotation;
 #[cfg(since_245_2)]
 use rs_protocol::network::game::server::if_setscrollpos::IfSetScrollPos;
 #[cfg(before_530)]
@@ -301,7 +309,6 @@ use rs_protocol::network::game::server::rebuild_normal::RebuildNormal;
 use rs_protocol::network::game::server::rebuild_region::RebuildRegion;
 #[cfg(before_647)]
 use rs_protocol::network::game::server::reset_anims::ResetAnims;
-#[cfg(since_530)]
 use rs_protocol::network::game::server::reset_client_varcache::ResetClientVarCache;
 #[cfg(since_530)]
 use rs_protocol::network::game::server::run_client_script::{RunClientScript, ScriptParam};
@@ -342,8 +349,6 @@ use rs_protocol::network::game::server::varc_str_large::VarcStrLarge;
 use rs_protocol::network::game::server::varc_str_small::VarcStrSmall;
 use rs_protocol::network::game::server::varp_large::VarpLarge;
 use rs_protocol::network::game::server::varp_small::VarpSmall;
-#[cfg(before_530)]
-use rs_protocol::network::game::server::varp_sync::VarpSync;
 #[cfg(since_647)]
 use rs_protocol::network::game::server::vorbis_speech_sound::VorbisSpeechSound;
 #[cfg(since_647)]
@@ -1391,6 +1396,15 @@ impl ActivePlayer {
         }
     }
 
+    /// Sends IF_OPENFULL: a 377 interface's overlay and main components.
+    #[cfg(before_530)]
+    pub fn if_openfull(&mut self, overlay_component: u16, main_component: u16) {
+        self.write(IfOpenFull {
+            overlay_component,
+            main_component,
+        });
+    }
+
     /// Sends a packet to open a chat-area interface.
     ///
     /// Rev-647 has no screen-wide chat modal: a dialogue is a *sub-interface*
@@ -1464,12 +1478,13 @@ impl ActivePlayer {
                 self.player.last_login_date
             };
             self.write(LastLoginInfo {
-                ip: 2130706433,
-                login: ((self.player.last_date - previous) / (60 * 60 * 24)) as u16,
-                recovery: 201,
-                messages: self.unread_messages,
-                #[cfg(since_244)]
-                warn_members_in_non_members: !engine().members && self.member(),
+                last_login_ip: 2130706433,
+                current_day: (self.player.last_date / (60 * 60 * 24)) as u16,
+                previous_login_day: (previous / (60 * 60 * 24)) as u16,
+                days_since_password_change: 0,
+                days_since_recovery_change: 201,
+                unread_message_count: self.unread_messages,
+                members_credit_days: 0,
             });
         }
         #[cfg(since_530)]
@@ -1611,6 +1626,27 @@ impl ActivePlayer {
             y,
             #[cfg(all(since_530, before_647))]
             verify: self.next_verify(),
+        });
+    }
+
+    /// Sets a 377 interface component's model angle.
+    #[cfg(before_530)]
+    pub fn if_setangle(&mut self, com: u16, xan: u16, yan: u16, zoom: u16) {
+        self.write(IfSetAngle {
+            com,
+            x: xan,
+            y: yan,
+            zoom,
+        });
+    }
+
+    /// Sets a 377 interface component's model rotation speed.
+    #[cfg(before_530)]
+    pub fn if_setrotation(&mut self, com: u16, x_angle_speed: u16, y_angle_speed: u16) {
+        self.write(IfSetRotation {
+            x_angle_speed,
+            component: com,
+            y_angle_speed,
         });
     }
 
@@ -2346,8 +2382,8 @@ impl ActivePlayer {
             }
         }
         self.write(RebuildRegion {
-            player_x: coord.x(),
-            player_z: coord.z(),
+            player_x: zone_x,
+            player_z: zone_z,
             player_plane: coord.y(),
             templates,
         });
@@ -2376,9 +2412,6 @@ impl ActivePlayer {
     /// Tells the client to clear its cached varp values, forcing a full
     /// resync on the next varp transmit.
     pub fn reset_client_varcache(&mut self) {
-        #[cfg(before_530)]
-        self.write(VarpSync);
-        #[cfg(since_530)]
         self.write(ResetClientVarCache);
     }
 
@@ -3712,7 +3745,7 @@ impl EnginePlayer for ActivePlayer {
                 ClientProt::AnticheatCycleLogic5 => AnticheatCycleLogic5::decode(&mut buf, len).handle(self),
                 #[cfg(before_530)]
                 ClientProt::AnticheatCycleLogic6 => AnticheatCycleLogic6::decode(&mut buf, len).handle(self),
-                #[cfg(all(since_254, before_530))]
+                #[cfg(all(since_254, before_530, not(rev = "377")))]
                 ClientProt::AnticheatCycleLogic7 => AnticheatCycleLogic7::decode(&mut buf, len).handle(self),
                 #[cfg(before_530)]
                 ClientProt::AnticheatOpLogic1 => AnticheatOpLogic1::decode(&mut buf, len).handle(self),
@@ -3724,13 +3757,13 @@ impl EnginePlayer for ActivePlayer {
                 ClientProt::AnticheatOpLogic4 => AnticheatOpLogic4::decode(&mut buf, len).handle(self),
                 #[cfg(before_530)]
                 ClientProt::AnticheatOpLogic5 => AnticheatOpLogic5::decode(&mut buf, len).handle(self),
-                #[cfg(before_530)]
+                #[cfg(all(before_530, not(rev = "377")))]
                 ClientProt::AnticheatOpLogic6 => AnticheatOpLogic6::decode(&mut buf, len).handle(self),
-                #[cfg(before_530)]
+                #[cfg(all(before_530, not(rev = "377")))]
                 ClientProt::AnticheatOpLogic7 => AnticheatOpLogic7::decode(&mut buf, len).handle(self),
-                #[cfg(before_530)]
+                #[cfg(all(before_530, not(rev = "377")))]
                 ClientProt::AnticheatOpLogic8 => AnticheatOpLogic8::decode(&mut buf, len).handle(self),
-                #[cfg(before_530)]
+                #[cfg(all(before_530, not(rev = "377")))]
                 ClientProt::AnticheatOpLogic9 => AnticheatOpLogic9::decode(&mut buf, len).handle(self),
                 ClientProt::ChatSetMode => ChatSetMode::decode(&mut buf, len).handle(self),
                 #[cfg(since_647)]
@@ -3897,7 +3930,7 @@ impl EnginePlayer for ActivePlayer {
                 ClientProt::OpPlayer9 => OpPlayer9::decode(&mut buf, len).handle(self),
                 #[cfg(since_647)]
                 ClientProt::OpPlayer10 => OpPlayer10::decode(&mut buf, len).handle(self),
-                #[cfg(since_530)]
+                #[cfg(before_647)]
                 ClientProt::ResumePNameDialog => ResumePNameDialog::decode(&mut buf, len).handle(self),
                 #[cfg(since_530)]
                 ClientProt::ResumePObjDialog => ResumePObjDialog::decode(&mut buf, len).handle(self),
@@ -3941,6 +3974,8 @@ impl EnginePlayer for ActivePlayer {
                 | ClientProt::CreateLogProgress | ClientProt::PingStatistics | ClientProt::BugReport
                 | ClientProt::EventNativeMouseMove | ClientProt::UidPassportResendRequest
                 | ClientProt::SendEmailValidationCode | ClientProt::ChangeEmailAddress => Ok(()),
+                #[cfg(rev = "377")]
+                ClientProt::EventHasWindow | ClientProt::EventSynthError => Ok(()),
             };
             match result {
                 Ok(_) => true,

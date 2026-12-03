@@ -19,11 +19,10 @@ pub struct OpObj4 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpObj4 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpObj4 {
-            x: buf.g2(),
-            z: buf.g2(),
-            obj: TypeId::from_g2(buf.g2()),
-        }
+        let obj = TypeId::from_g2(buf.g2_alt2());
+        let z = buf.g2_alt1();
+        let x = buf.g2();
+        OpObj4 { x, z, obj }
     }
 }
 

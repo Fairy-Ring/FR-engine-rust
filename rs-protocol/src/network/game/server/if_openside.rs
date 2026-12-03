@@ -12,7 +12,7 @@ pub struct IfOpenSide {
 
 impl ServerProtMessage for IfOpenSide {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
+        buf.p2_alt3(self.com);
     }
 
     fn sizeof(&self) -> usize {

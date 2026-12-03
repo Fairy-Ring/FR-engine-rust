@@ -18,7 +18,7 @@ pub struct IfSetText<'a> {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetText<'_> {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
+        buf.p2_alt3(self.com);
         buf.pjstr(self.text, STRING_TERMINATOR);
     }
 

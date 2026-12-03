@@ -23,7 +23,7 @@ pub struct OpPlayer5 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpPlayer5 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpPlayer5 { pid: buf.g2() }
+        OpPlayer5 { pid: buf.g2_alt2() }
     }
 }
 

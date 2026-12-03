@@ -20,11 +20,10 @@ pub struct InvButton2 {
 #[cfg(before_530)]
 impl ClientProtMessage for InvButton2 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        InvButton2 {
-            obj: TypeId::from_g2(buf.g2()),
-            slot: buf.g2(),
-            com: buf.g2(),
-        }
+        let slot = buf.g2_alt2();
+        let obj = TypeId::from_g2(buf.g2_alt1());
+        let com = buf.g2_alt1();
+        InvButton2 { obj, slot, com }
     }
 }
 

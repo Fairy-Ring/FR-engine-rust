@@ -18,10 +18,10 @@ pub struct ObjReveal {
 #[cfg(before_530)]
 impl ServerProtMessage for ObjReveal {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.coord);
-        buf.p2(self.id.g2());
-        buf.p2(self.count);
-        buf.p2(self.receiver);
+        buf.p1_alt1(self.coord);
+        buf.p2_alt3(self.count);
+        buf.p2_alt2(self.id.g2());
+        buf.p2_alt2(self.receiver);
     }
 
     fn sizeof(&self) -> usize {

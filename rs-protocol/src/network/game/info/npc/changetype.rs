@@ -11,6 +11,9 @@ pub struct NpcInfoChangeType {
 #[cfg(any(before_530, all(since_647, before_742)))]
 impl InfoMessage for NpcInfoChangeType {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
+        #[cfg(before_530)]
+        buf.p2_alt2(self.ntype.g2());
+        #[cfg(all(since_647, before_742))]
         buf.p2(self.ntype.g2());
     }
 

@@ -5,7 +5,7 @@ use crate::network::game::client_prot_message::ClientProtMessageInfo;
 use rs_io::Packet;
 use rs_protocol_macros::client_prot;
 
-#[client_prot(VarByte { min: 0 }, ClientEvent)]
+#[client_prot(Fixed(0), ClientEvent)]
 pub struct AnticheatCycleLogic2;
 
 impl ClientProtMessage for AnticheatCycleLogic2 {

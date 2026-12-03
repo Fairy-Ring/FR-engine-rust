@@ -47,7 +47,7 @@ pub mod rebuild_get_maps;
 #[cfg(since_530)]
 pub mod reflection_check_reply;
 pub mod resume_p_countdialog;
-#[cfg(since_530)]
+#[cfg(before_647)]
 pub mod resume_p_dialogs;
 #[cfg(since_530)]
 pub mod resume_p_string_dialog;

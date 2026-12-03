@@ -22,7 +22,7 @@ pub struct IfSetScrollPos {
 impl ServerProtMessage for IfSetScrollPos {
     fn encode(&self, buf: &mut Packet) {
         buf.p2(self.com);
-        buf.p2(self.y);
+        buf.p2_alt3(self.y);
     }
 
     fn sizeof(&self) -> usize {

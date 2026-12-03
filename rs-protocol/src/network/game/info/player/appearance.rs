@@ -107,7 +107,9 @@ impl InfoMessage for PlayerInfoAppearance<'_> {
         buf.p1_alt1(self.bytes.len() as u8);
         #[cfg(all(since_647, before_742))]
         buf.p1_alt3(self.bytes.len() as u8);
-        #[cfg(before_742)]
+        #[cfg(before_530)]
+        buf.pdata_alt1(self.bytes, 0, self.bytes.len());
+        #[cfg(all(since_530, before_742))]
         buf.pdata(self.bytes, 0, self.bytes.len());
         #[cfg(since_742)]
         buf.pdata_alt1(self.bytes, 0, self.bytes.len());
@@ -153,8 +155,23 @@ impl Appearance<'_> {
     /// The appearance block's body, which the engine encodes once per change.
     #[cfg(before_530)]
     pub fn encode(&self, buf: &mut Packet) {
+        let pk = if self.headicons & (1 << 0) != 0 {
+            0
+        } else {
+            u8::MAX
+        };
+        let prayer = if self.headicons & (1 << 3) != 0 {
+            0
+        } else if self.headicons & (1 << 4) != 0 {
+            1
+        } else if self.headicons & (1 << 5) != 0 {
+            2
+        } else {
+            u8::MAX
+        };
         buf.p1(self.gender);
-        buf.p1(self.headicons);
+        buf.p1(pk);
+        buf.p1(prayer);
         self.look.encode(buf);
         for &colour in self.colours {
             buf.p1(colour);

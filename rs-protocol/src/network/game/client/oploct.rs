@@ -23,12 +23,11 @@ pub struct OpLocT {
 #[cfg(before_530)]
 impl ClientProtMessage for OpLocT {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpLocT {
-            x: buf.g2(),
-            z: buf.g2(),
-            loc: TypeId::from_g2(buf.g2()),
-            com: buf.g2(),
-        }
+        let com = buf.g2();
+        let loc = TypeId::from_g2(buf.g2_alt1());
+        let x = buf.g2_alt2();
+        let z = buf.g2_alt1();
+        OpLocT { x, z, loc, com }
     }
 }
 

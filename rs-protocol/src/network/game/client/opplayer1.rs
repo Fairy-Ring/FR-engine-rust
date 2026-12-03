@@ -16,7 +16,7 @@ pub struct OpPlayer1 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpPlayer1 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpPlayer1 { pid: buf.g2() }
+        OpPlayer1 { pid: buf.g2_alt3() }
     }
 }
 

@@ -45,11 +45,15 @@ pub struct InvButtonD {
 #[cfg(all(since_244, before_530))]
 impl ClientProtMessage for InvButtonD {
     fn decode(buf: &mut Packet, _: usize) -> Self {
+        let slot2 = buf.g2_alt3();
+        let mode = buf.g1_alt1();
+        let com = buf.g2_alt2();
+        let slot = buf.g2_alt1();
         InvButtonD {
-            com: buf.g2(),
-            slot: buf.g2(),
-            slot2: buf.g2(),
-            mode: buf.g1(),
+            com,
+            slot,
+            slot2,
+            mode,
         }
     }
 }

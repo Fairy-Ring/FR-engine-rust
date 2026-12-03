@@ -20,9 +20,9 @@ pub struct OpObj1 {
 impl ClientProtMessage for OpObj1 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
         OpObj1 {
-            x: buf.g2(),
+            x: buf.g2_alt2(),
             z: buf.g2(),
-            obj: TypeId::from_g2(buf.g2()),
+            obj: TypeId::from_g2(buf.g2_alt3()),
         }
     }
 }

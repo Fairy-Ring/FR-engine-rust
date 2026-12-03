@@ -34,12 +34,14 @@ pub struct MidiJingle {
 #[cfg(all(since_244, before_530))]
 impl ServerProtMessage for MidiJingle {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.id);
-        buf.p2(self.delay);
+        buf.p2_alt1(self.id);
+        buf.p1((self.delay >> 8) as u8);
+        buf.p1(0);
+        buf.p1(self.delay as u8);
     }
 
     fn sizeof(&self) -> usize {
-        size_of_val(&self.id) + size_of_val(&self.delay)
+        size_of_val(&self.id) + 3
     }
 }
 

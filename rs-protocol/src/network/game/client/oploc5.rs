@@ -20,11 +20,10 @@ pub struct OpLoc5 {
 #[cfg(before_530)]
 impl ClientProtMessage for OpLoc5 {
     fn decode(buf: &mut Packet, _: usize) -> Self {
-        OpLoc5 {
-            x: buf.g2(),
-            z: buf.g2(),
-            loc: TypeId::from_g2(buf.g2()),
-        }
+        let loc = TypeId::from_g2(buf.g2_alt1());
+        let z = buf.g2_alt1();
+        let x = buf.g2();
+        OpLoc5 { x, z, loc }
     }
 }
 

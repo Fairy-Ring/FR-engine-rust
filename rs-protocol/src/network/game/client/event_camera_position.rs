@@ -20,8 +20,8 @@ pub struct EventCameraPosition {
 impl ClientProtMessage for EventCameraPosition {
     fn decode(buf: &mut Packet, _: usize) -> Self {
         EventCameraPosition {
-            pitch: buf.g2(),
-            yaw: buf.g2(),
+            pitch: buf.g2_alt1(),
+            yaw: buf.g2_alt1(),
             #[cfg(rev = "225")]
             minimap_angle: buf.g1(),
             #[cfg(rev = "225")]

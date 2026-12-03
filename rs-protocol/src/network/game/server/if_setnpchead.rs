@@ -16,8 +16,8 @@ pub struct IfSetNpcHead {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetNpcHead {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
-        buf.p2(self.npc.g2());
+        buf.p2_alt2(self.npc.g2());
+        buf.p2_alt1(self.com);
     }
 
     fn sizeof(&self) -> usize {

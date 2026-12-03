@@ -16,10 +16,35 @@ pub struct NpcInfoDamage {
 #[cfg(before_530)]
 impl InfoMessage for NpcInfoDamage {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
-        buf.p1(self.damage);
-        buf.p1(self.damage_type);
+        buf.p1_alt1(self.damage);
+        buf.p1_alt1(self.damage_type);
         buf.p1(self.current);
-        buf.p1(self.base);
+        buf.p1_alt3(self.base);
+    }
+
+    fn sizeof(&self) -> usize {
+        size_of_val(&self.damage)
+            + size_of_val(&self.damage_type)
+            + size_of_val(&self.current)
+            + size_of_val(&self.base)
+    }
+}
+
+#[cfg(before_530)]
+pub struct NpcInfoDamage2 {
+    pub damage: u8,
+    pub damage_type: u8,
+    pub current: u8,
+    pub base: u8,
+}
+
+#[cfg(before_530)]
+impl InfoMessage for NpcInfoDamage2 {
+    fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
+        buf.p1_alt3(self.damage);
+        buf.p1_alt3(self.damage_type);
+        buf.p1(self.current);
+        buf.p1_alt2(self.base);
     }
 
     fn sizeof(&self) -> usize {

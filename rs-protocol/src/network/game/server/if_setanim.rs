@@ -16,8 +16,8 @@ pub struct IfSetAnim {
 #[cfg(before_530)]
 impl ServerProtMessage for IfSetAnim {
     fn encode(&self, buf: &mut Packet) {
-        buf.p2(self.com);
-        buf.p2(self.seq.g2());
+        buf.p2_alt3(self.com);
+        buf.p2_alt2(self.seq.g2());
     }
 
     fn sizeof(&self) -> usize {

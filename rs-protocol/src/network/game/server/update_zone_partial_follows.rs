@@ -15,8 +15,8 @@ pub struct UpdateZonePartialFollows {
 #[cfg(before_530)]
 impl ServerProtMessage for UpdateZonePartialFollows {
     fn encode(&self, buf: &mut Packet) {
-        buf.p1(self.x);
-        buf.p1(self.z);
+        buf.p1_alt2(self.x);
+        buf.p1_alt1(self.z);
     }
 
     fn sizeof(&self) -> usize {

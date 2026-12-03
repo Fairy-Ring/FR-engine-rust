@@ -808,11 +808,11 @@ impl PlayerInfo {
         z: i32,
         jump: bool,
     ) {
-        // 11 + 5 + 5 + 1 + 1 = 23 bits
+        // 11 + 5 + 1 + 1 + 5 = 23 bits
         #[cfg(before_530)]
         self.bw.pbit::<23>(
             &mut self.buf,
-            ((pid as i32) << 12) | ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | ((jump as i32) << 1) | 1,
+            ((pid as i32) << 12) | ((x & 0x1F) << 7) | (1 << 6) | ((jump as i32) << 5) | (z & 0x1F),
         );
         // 11 + 1 + 5 + 3 + 1 + 5 = 26 bits
         #[cfg(all(since_530, before_647))]
@@ -853,10 +853,10 @@ impl PlayerInfo {
         self.bw.pbit::<21>(
             &mut self.buf,
             (((1 << 2) | 3) << 18)
-                | ((y & 0x3) << 16)
-                | ((x & 0x7F) << 9)
-                | ((z & 0x7F) << 2)
-                | ((jump as i32) << 1)
+                | ((jump as i32) << 17)
+                | ((y & 0x3) << 15)
+                | ((z & 0x7F) << 8)
+                | ((x & 0x7F) << 1)
                 | (extend as i32),
         );
         // 1 + 2 + 7 + 1 + 2 + 1 + 7 = 21 bits
@@ -1109,7 +1109,7 @@ impl NpcInfo {
     #[cfg(all(since_254, before_274))]
     const BITS_ADD: usize = 14 + 11 + 5 + 5 + 1;
     #[cfg(all(since_274, before_530))]
-    const BITS_ADD: usize = 14 + 11 + 5 + 5 + 1 + 1;
+    const BITS_ADD: usize = 14 + 1 + 5 + 5 + 1 + 13;
     #[cfg(all(since_530, before_647))]
     const BITS_ADD: usize = 15 + 1 + 3 + 1 + 5 + 14 + 5;
     #[cfg(before_530)]
@@ -1330,9 +1330,13 @@ impl NpcInfo {
         #[cfg(all(since_274, before_530))]
         {
             let jump = s.flags & NpcSnapshot::JUMP != 0;
-            self.bw.pbit::<12>(
+            self.bw.pbit::<25>(
                 &mut self.buf,
-                ((x & 0x1F) << 7) | ((z & 0x1F) << 2) | ((jump as i32) << 1) | 1,
+                ((nid as i32) << 11) | (1 << 10) | ((z & 0x1F) << 5) | (x & 0x1F),
+            );
+            self.bw.pbit::<14>(
+                &mut self.buf,
+                ((jump as i32) << 13) | (ntype as i32 & 0x1FFF),
             );
         }
         #[cfg(all(since_647, before_742))]
@@ -1383,6 +1387,81 @@ impl NpcInfo {
     #[inline(always)]
     fn fits(&self, bits_to_add: usize, bytes_to_add: usize) -> bool {
         room(&self.bw, &self.updates, bits_to_add, bytes_to_add)
+    }
+}
+
+#[cfg(all(test, before_530))]
+mod movement_wire_tests {
+    use super::*;
+
+    fn bits(bytes: &[u8], pos: &mut usize, count: usize) -> u32 {
+        let mut value = 0;
+        for _ in 0..count {
+            value = (value << 1) | u32::from(bytes[*pos >> 3] >> (7 - (*pos & 7)) & 1);
+            *pos += 1;
+        }
+        value
+    }
+
+    #[test]
+    fn player_local_teleport_bits_match_client_377() {
+        for (x, y, z, jump, extend) in [(5, 1, 9, true, false), (17, 2, 33, false, true)] {
+            let mut info = PlayerInfo::new();
+            info.teleport(x, y, z, jump, extend);
+            info.bw.finish(&mut info.buf);
+
+            let mut pos = 0;
+            assert_eq!(bits(&info.buf.data, &mut pos, 1), 1, "info");
+            assert_eq!(bits(&info.buf.data, &mut pos, 2), 3, "op");
+            assert_eq!(bits(&info.buf.data, &mut pos, 1), jump as u32, "telejump");
+            assert_eq!(bits(&info.buf.data, &mut pos, 2), y as u32, "level");
+            assert_eq!(bits(&info.buf.data, &mut pos, 7), z as u32, "z");
+            assert_eq!(bits(&info.buf.data, &mut pos, 7), x as u32, "x");
+            assert_eq!(bits(&info.buf.data, &mut pos, 1), extend as u32, "extend");
+            assert_eq!(pos, 21);
+            assert_eq!(info.buf.pos, 3);
+        }
+    }
+
+    #[test]
+    fn player_local_walk_run_and_idle_bits_match_client_377() {
+        let mut walk = PlayerInfo::new();
+        let (code, width) = steps(4, -1);
+        write_movement(&mut walk.bw, &mut walk.buf, code as u64, width, true);
+        walk.bw.finish(&mut walk.buf);
+        let mut pos = 0;
+        assert_eq!(bits(&walk.buf.data, &mut pos, 1), 1, "walk info");
+        assert_eq!(bits(&walk.buf.data, &mut pos, 2), 1, "walk op");
+        assert_eq!(bits(&walk.buf.data, &mut pos, 3), 4, "walk direction");
+        assert_eq!(bits(&walk.buf.data, &mut pos, 1), 1, "walk extend");
+        assert_eq!(pos, 7);
+
+        let mut run = PlayerInfo::new();
+        let (code, width) = steps(4, 6);
+        write_movement(&mut run.bw, &mut run.buf, code as u64, width, false);
+        run.bw.finish(&mut run.buf);
+        let mut pos = 0;
+        assert_eq!(bits(&run.buf.data, &mut pos, 1), 1, "run info");
+        assert_eq!(bits(&run.buf.data, &mut pos, 2), 2, "run op");
+        assert_eq!(bits(&run.buf.data, &mut pos, 3), 4, "walk direction");
+        assert_eq!(bits(&run.buf.data, &mut pos, 3), 6, "run direction");
+        assert_eq!(bits(&run.buf.data, &mut pos, 1), 0, "run extend");
+        assert_eq!(pos, 10);
+
+        let mut idle = PlayerInfo::new();
+        write_movement(&mut idle.bw, &mut idle.buf, 0, 0, false);
+        idle.bw.finish(&mut idle.buf);
+        let mut pos = 0;
+        assert_eq!(bits(&idle.buf.data, &mut pos, 1), 0, "idle");
+        assert_eq!(pos, 1);
+
+        let mut block = PlayerInfo::new();
+        write_movement(&mut block.bw, &mut block.buf, 0, 0, true);
+        block.bw.finish(&mut block.buf);
+        let mut pos = 0;
+        assert_eq!(bits(&block.buf.data, &mut pos, 1), 1, "block info");
+        assert_eq!(bits(&block.buf.data, &mut pos, 2), 0, "block op");
+        assert_eq!(pos, 3);
     }
 }
 

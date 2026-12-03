@@ -20,12 +20,12 @@ pub struct PlayerInfoExactMove {
 #[cfg(before_530)]
 impl InfoMessage for PlayerInfoExactMove {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
-        buf.p1(self.start_x);
-        buf.p1(self.start_z);
-        buf.p1(self.end_x);
+        buf.p1_alt1(self.start_x);
+        buf.p1_alt2(self.start_z);
+        buf.p1_alt3(self.end_x);
         buf.p1(self.end_z);
         buf.p2(self.begin);
-        buf.p2(self.finish);
+        buf.p2_alt2(self.finish);
         buf.p1(self.dir);
     }
 

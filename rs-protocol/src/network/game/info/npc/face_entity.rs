@@ -8,7 +8,7 @@ pub struct NpcInfoFaceEntity {
 #[cfg(before_530)]
 impl InfoMessage for NpcInfoFaceEntity {
     fn encode<T: AsRef<[u8]> + AsMut<[u8]>>(&self, buf: &mut Packet<T>) {
-        buf.p2(self.entity);
+        buf.p2_alt1(self.entity);
     }
 
     fn sizeof(&self) -> usize {
