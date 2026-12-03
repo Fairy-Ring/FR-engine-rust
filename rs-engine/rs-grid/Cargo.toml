@@ -1,0 +1,13 @@
+[package]
+name = "rs-grid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[build-dependencies]
+rs-ver = { workspace = true }
+
+[lints]
+workspace = true

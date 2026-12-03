@@ -1,0 +1,138 @@
+[workspace]
+members = [
+    "rs-engine",
+    "rs-lobby",
+    "rs-engine/rs-cam",
+    "rs-engine/rs-datastruct",
+    "rs-engine/rs-inv",
+    "rs-engine/rs-vm",
+    "rs-engine/rs-util",
+    "rs-engine/rs-entity",
+    "rs-engine/rs-zone",
+    "rs-engine/rs-grid",
+    "rs-engine/rs-var",
+    "rs-engine/rs-queue",
+    "rs-engine/rs-hero",
+    "rs-engine/rs-info",
+    "rs-engine/rs-timer",
+    "rs-engine/rs-stat",
+    "rs-console",
+    "rs-console/api",
+    "rs-db",
+    "rs-engine/rs-test",
+    "rs-pack",
+    "rs-protocol",
+    "rs-protocol/macros",
+    "rs-server",
+    "rs-web",
+    "rs-ver",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.27"
+edition = "2024"
+rust-version = "1.95"
+authors = ["RustCityRS"]
+license = "MIT"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1.54", features = ["full"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+
+# Website
+axum = "0.8"
+tower-http = { version = "0.7", features = ["fs", "set-header"] }
+minijinja = { version = "3", features = ["serde"] }
+
+# Security
+argon2 = "0.6"
+
+# Error handling
+thiserror = "2.0"
+anyhow = "1.0"
+
+# Tracing
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+
+# Cryptography
+rs-crypto = "0.4"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4"
+getrandom = "0.4"
+
+# HTTP/Networking
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+
+# Fast hashing for integer keys
+rustc-hash = "2"
+
+# Fast integer-to-string formatting
+itoa = "1"
+
+# Memory allocator
+mimalloc = "0.1"
+libmimalloc-sys = { version = "0.1", features = ["extended"] }
+
+# MISC
+rs-io = "0.5"
+rs-pathfinder = "0.3"
+rs-runec = "0.7"
+num_enum = "0.7"
+notify = "9.0"
+
+# CLI
+clap = { version = "4.6", features = ["derive", "env"] }
+
+# Terminal UI
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
+# Sprite authoring docs (PyxelEdit .pyxel = zip of PNGs + JSON)
+zip = { version = "9.5", default-features = false, features = ["deflate"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+zstd = "0.14"
+
+# Internal crates
+rs-protocol = { path = "rs-protocol" }
+rs-protocol-macros = { path = "rs-protocol/macros" }
+rs-cam = { path = "rs-engine/rs-cam" }
+rs-datastruct = { path = "rs-engine/rs-datastruct" }
+rs-engine = { path = "rs-engine" }
+rs-lobby = { path = "rs-lobby" }
+rs-grid = { path = "rs-engine/rs-grid" }
+rs-vm = { path = "rs-engine/rs-vm" }
+rs-inv = { path = "rs-engine/rs-inv" }
+rs-util = { path = "rs-engine/rs-util" }
+rs-entity = { path = "rs-engine/rs-entity" }
+rs-zone = { path = "rs-engine/rs-zone" }
+rs-var = { path = "rs-engine/rs-var" }
+rs-queue = { path = "rs-engine/rs-queue" }
+rs-hero = { path = "rs-engine/rs-hero" }
+rs-info = { path = "rs-engine/rs-info" }
+rs-timer = { path = "rs-engine/rs-timer" }
+rs-stat = { path = "rs-engine/rs-stat" }
+rs-pack = { path = "rs-pack" }
+rs-db = { path = "rs-db" }
+rs-admin-api = { path = "rs-console/api" }
+rs-ver = { path = "rs-ver" }
+
+[workspace.lints]
+rust.unused_must_use = "deny"
+rust.missing_debug_implementations = "allow"
+clippy.collapsible_if = "allow"
+clippy.derivable_impls = "allow"
+clippy.new_without_default = "allow"
+clippy.too_many_arguments = "allow"

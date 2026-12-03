@@ -1,0 +1,105 @@
+use super::ScriptVarType;
+use super::provider::{CacheType, TypeProvider};
+use crate::ParamValue;
+use rs_io::packet::Packet;
+use rs_ver::STRING_TERMINATOR;
+use rs_ver::TypeId;
+use rustc_hash::FxHashMap;
+
+pub type ParamTypeProvider = TypeProvider<ParamType>;
+
+pub struct ParamType {
+    pub id: TypeId,
+    pub var_type: ScriptVarType,
+    pub default_int: i32,
+    pub autodisable: bool,
+    pub default_str: Option<Box<str>>,
+    pub debugname: Box<str>,
+}
+
+impl ParamType {
+    pub fn decode_params(buf: &mut Packet, params: &mut FxHashMap<TypeId, ParamValue>) {
+        for _ in 0..buf.g1() {
+            let (key, value) = Self::decode_param(buf);
+            params.insert(key, value);
+        }
+    }
+
+    pub(crate) fn decode_param(buf: &mut Packet) -> (TypeId, ParamValue) {
+        let is_string = buf.g1() == 1;
+        let key = TypeId::from_int(buf.g3());
+        let value = if is_string {
+            ParamValue::String(buf.gjstr(STRING_TERMINATOR).into_boxed_str())
+        } else {
+            ParamValue::Int(buf.g4s())
+        };
+        (key, value)
+    }
+
+    pub fn get_param_or_default(
+        &self,
+        params: &'static FxHashMap<TypeId, ParamValue>,
+    ) -> Option<&'static ParamValue> {
+        params.get(&self.id)
+    }
+
+    pub fn default_param(&self) -> ParamValue {
+        if self.var_type == ScriptVarType::String {
+            ParamValue::String(self.default_str.clone().unwrap_or_else(|| "null".into()))
+        } else {
+            ParamValue::Int(self.default_int)
+        }
+    }
+}
+
+pub struct ParamTypeRaw {
+    pub id: TypeId,
+    pub var_type: ScriptVarType,
+    pub default_int: i32,
+    pub autodisable: bool,
+    pub default_str: Option<Box<str>>,
+    debugname: Box<str>,
+}
+
+impl CacheType for ParamTypeRaw {
+    type Context = ();
+
+    fn new(id: TypeId) -> Self {
+        Self {
+            id,
+            var_type: ScriptVarType::Int,
+            default_int: -1,
+            autodisable: true,
+            default_str: None,
+            debugname: Box::default(),
+        }
+    }
+
+    fn decode_opcode(&mut self, buf: &mut Packet, code: u8) {
+        match code {
+            1 => self.var_type = ScriptVarType::try_from(buf.g1()).unwrap(),
+            2 => self.default_int = buf.g4s(),
+            4 => self.autodisable = false,
+            5 => self.default_str = Some(buf.gjstr(STRING_TERMINATOR).into_boxed_str()),
+            250 => self.debugname = buf.gjstr(STRING_TERMINATOR).into_boxed_str(),
+            _ => crate::unknown_opcode!("param", code),
+        }
+    }
+
+    fn debugname(&self) -> &str {
+        &self.debugname
+    }
+}
+
+impl From<ParamTypeRaw> for ParamType {
+    fn from(p: ParamTypeRaw) -> Self {
+        ParamType {
+            id: p.id,
+            var_type: p.var_type,
+            default_int: p.default_int,
+            autodisable: p.autodisable,
+            default_str: p.default_str,
+            debugname: p.debugname,
+        }
+    }
+}

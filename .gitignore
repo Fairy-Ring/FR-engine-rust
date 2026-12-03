@@ -1,0 +1,49 @@
+# Rust build artifacts
+/target/
+
+# Java/Maven/Gradle build artifacts
+**/target/
+**/.gradle/
+**/build/
+**/*.class
+
+# IDE
+.idea/
+*.iml
+
+# Logs and temp files
+*.log
+*.stackdump
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Screenshots
+screenshot_*.png
+
+# Build output (compiled configs, exports)
+data/
+
+*.pyxel
+
+pkg
+
+# News images and videos uploaded to a local rs-web
+/rs-web/media/
+
+*.tar.gz
+
+# Optional local reference caches and unpack diagnostics
+/expected/
+/content/530/unpack_report.txt
+/content/647/unpack_report.txt
+
+# Script sources in any feature folder
+!content/*/scripts/**/
+!content/*/scripts/**/*.rs2
+!content/*/scripts/**/*.cs2
+!content/*/scripts/**/*.gs2
+!content/*/scripts/**/*.constant
+
+*.pyc

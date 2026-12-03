@@ -1,0 +1,45 @@
+[package]
+name = "rs-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+default-run = "rs-pack"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rs-pack"
+path = "src/main.rs"
+
+[dependencies]
+rs-io = { workspace = true }
+rs-ver = { workspace = true }
+rs-runec = { workspace = true }
+rs-util = { workspace = true }
+
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+num_enum = { workspace = true }
+rustc-hash = { workspace = true }
+
+# Sprite authoring docs (.pyxel = zip of PNGs + JSON)
+zip = { workspace = true }
+png = { workspace = true }
+serde_json = { workspace = true }
+rayon = "1"
+rs-crypto = { workspace = true }
+siphasher = "1"
+
+[build-dependencies]
+rs-ver = { workspace = true }
+
+[dev-dependencies]
+rs-runec = { workspace = true }
+
+[lints]
+workspace = true
