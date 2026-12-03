@@ -25,8 +25,38 @@ use rs_vm::state::{ExecutionState, ScriptState};
 use rs_vm::subject::ScriptSubject;
 use runec::opcodes::{COMMANDS_377, NPC_ADD, POP_VARP, PUSH_CONSTANT_INT, RETURN};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use tokio::sync::{mpsc, watch};
+
+// rs-pathfinder's collision map and pathfinder are process-wide unsynchronized
+// `once_cell::sync::Lazy` statics touched via `Lazy::force_mut`. Initialize
+// once and serialize tests in this module that construct an `Engine` or touch
+// `rsmod::*` so parallel test threads cannot poison the shared `Lazy`.
+fn rsmod_guard() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    static INIT: Once = Once::new();
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    INIT.call_once(|| {
+        rsmod::find_route(
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            1,
+            0,
+            -1,
+            false,
+            0,
+            1,
+            rsmod::rsmod::collision::collision_strategy::CollisionType::Normal,
+            false,
+        );
+    });
+    guard
+}
 
 #[test]
 fn every_377_command_has_a_handler() {
@@ -227,6 +257,7 @@ fn state(
 
 #[test]
 fn interface_ops_encode_the_377_packets() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     let primary = player(&mut engine, 1, "model");
     let ScriptSubject::Player(uid) = primary else {
@@ -295,6 +326,7 @@ fn interface_ops_encode_the_377_packets() {
 
 #[test]
 fn npc_telejump_preserves_the_selected_npcs_path_until_the_next_tick() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     // The fixture has no free-to-play zone flags.
     engine.members = true;
@@ -387,6 +419,7 @@ fn npc_telejump_preserves_the_selected_npcs_path_until_the_next_tick() {
 
 #[test]
 fn public_test_startup_spawns_only_when_enabled() {
+    let _rsmod = rsmod_guard();
     let coord = CoordGrid::new(1264, 0, 1200);
     rsmod::allocate_if_absent(coord.x(), coord.z(), coord.y());
     for public_test in [false, true] {
@@ -419,6 +452,7 @@ fn public_test_startup_spawns_only_when_enabled() {
 
 #[test]
 fn transmogrify_read_uses_the_selected_player_without_protected_access() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     let ScriptSubject::Player(primary) = player(&mut engine, 1, "primary") else {
         unreachable!()
@@ -472,6 +506,7 @@ fn transmogrify_read_uses_the_selected_player_without_protected_access() {
 
 #[test]
 fn stat_enabled_needs_no_player_and_rejects_stats_outside_377() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     for stat in 0..=20 {
         let mut s = state(10010, 0, None, None, &[stat]);
@@ -494,6 +529,7 @@ fn stat_enabled_needs_no_player_and_rejects_stats_outside_377() {
 
 #[test]
 fn oc_op_reads_one_based_ground_options_not_inventory_options() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     for (option, expected) in [
         (1, "Take"),
@@ -520,6 +556,7 @@ fn oc_op_reads_one_based_ground_options_not_inventory_options() {
 
 #[test]
 fn longqueue_retains_delays_wider_than_a_short() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     let primary = player(&mut engine, 1, "queue");
     let mut s = state(2063, 0, Some(primary), None, &[0, 70_000, 7, 3]);
@@ -541,6 +578,7 @@ fn longqueue_retains_delays_wider_than_a_short() {
 
 #[test]
 fn server_opcodes_read_their_own_flags() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     for (tutorial_skip, public_test) in [(false, false), (true, false), (false, true)] {
         engine.tutorial_skip = tutorial_skip;
@@ -558,6 +596,7 @@ fn server_opcodes_read_their_own_flags() {
 
 #[test]
 fn transmit_all_varps_controls_login_reconnect_and_script_writes() {
+    let _rsmod = rsmod_guard();
     let mut engine = fixture_engine();
     let ScriptSubject::Player(primary) = player(&mut engine, 1, "varps") else {
         unreachable!()
